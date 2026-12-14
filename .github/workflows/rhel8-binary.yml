@@ -80,7 +80,12 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          cargo test --locked -p rio-backend --features cpu-default \
+          # --no-default-features: rio-backend's default features pull
+          # in rio-window with no windowing backend selected, which is
+          # a compile_error on Linux. renderer+x11 is the config path
+          # the shipped binary uses, without the window layer.
+          cargo test --locked -p rio-backend --no-default-features \
+            --features cpu-default,renderer,x11 \
             config::renderer::tests
 
       - name: Build rio (X11, CPU renderer by default, no wgpu)
