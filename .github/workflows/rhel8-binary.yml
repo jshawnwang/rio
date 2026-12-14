@@ -66,8 +66,10 @@ jobs:
             libxcb-devel libX11-devel \
             libxkbcommon-devel libxkbcommon-x11-devel \
             glslang
-          glslangValidator --version | head -1
-          ldd --version | head -1
+          # No `| head` here: under pipefail the writer can die with
+          # SIGPIPE (exit 141) once head closes the pipe.
+          glslangValidator --version
+          ldd --version
 
       - name: Install Rust 1.100.0
         shell: bash
