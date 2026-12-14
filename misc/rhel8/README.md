@@ -30,11 +30,13 @@ overlays, GPU filters, or advanced underline styles).
 ## Runtime libraries
 
 The binary dynamically links RHEL 8 system libraries, mainly
-fontconfig, freetype, libxcb, libX11, and libxkbcommon. On a desktop
-install these are already present. On a minimal install:
+fontconfig, freetype, libxcb, libX11, and libxkbcommon, and dlopens
+the usual X11 client libraries (libXi, libXcursor, libXrandr,
+libXext, libXfixes) at startup. On a desktop install these are
+already present. On a minimal install:
 
 ```sh
-sudo dnf install fontconfig freetype libxcb libX11 libxkbcommon libxkbcommon-x11
+sudo dnf install fontconfig freetype libxcb libX11 libxkbcommon libxkbcommon-x11 libXi libXcursor libXrandr libXext libXfixes
 ```
 
 Check with `ldd ~/.local/bin/rio` — every line should resolve.
