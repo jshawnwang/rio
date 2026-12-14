@@ -1,0 +1,140 @@
+name: RHEL8 binary
+
+# Plain binary tarball for RHEL 8 / AlmaLinux 8 / Rocky 8 (glibc 2.28),
+# built inside an AlmaLinux 8 container so the result links against the
+# RHEL 8 system libraries instead of a newer distro's. No RPM.
+#
+# X11-only and without the `wgpu` feature: the target machines are
+# headless / no-GPU VMs, where Rio runs on its CPU renderer
+# (`[renderer] use-cpu = true`, see misc/rhel8/config.toml). The native
+# Vulkan backend is still compiled in, but it is only loaded when the
+# CPU renderer is not selected.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [build/rhel8-binary]
+    paths:
+      - ".github/workflows/rhel8-binary.yml"
+      - "misc/rhel8/**"
+  pull_request:
+    paths:
+      - ".github/workflows/rhel8-binary.yml"
+      - "misc/rhel8/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rhel8-binary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: rio x86_64 (RHEL8, X11, CPU renderer)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: almalinux:8
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      # Keep the shipped optimization level, but make the CI link
+      # tractable: thin LTO + more codegen units + no debug info.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
+    steps:
+      # v4 actions run on Node 20, which still works on glibc 2.28
+      # inside the AlmaLinux 8 container.
+      - uses: actions/checkout@v4
+
+      - name: Install RHEL8 build dependencies
+        shell: bash
+        run: |
+          set -euxo pipefail
+          dnf -y install dnf-plugins-core
+          # glslang (glslangValidator, needed by sugarloaf's build.rs
+          # to compile the Vulkan shaders) lives in the devel repo.
+          dnf config-manager --set-enabled powertools || \
+            dnf config-manager --set-enabled devel
+          dnf -y install \
+            gcc gcc-c++ make cmake pkgconf-pkg-config python3 perl \
+            git tar gzip binutils file curl \
+            fontconfig-devel freetype-devel expat-devel \
+            libxcb-devel libX11-devel \
+            libxkbcommon-devel libxkbcommon-x11-devel \
+            glslang
+          glslangValidator --version | head -1
+          ldd --version | head -1
+
+      - name: Install Rust 1.100.0
+        shell: bash
+        run: |
+          set -euxo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+            sh -s -- -y --profile minimal --default-toolchain 1.100.0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc --version
+          cargo --version
+
+      - name: Build rio (X11, no wgpu)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cargo build --locked -p rioterm --release \
+            --no-default-features --features x11
+
+      - name: Verify RHEL8 compatibility and smoke-test
+        shell: bash
+        run: |
+          set -euxo pipefail
+          bin=target/release/rio
+          file "$bin"
+          ldd "$bin"
+          if ldd "$bin" | grep -q 'not found'; then
+            echo "unresolved shared libraries" >&2
+            exit 1
+          fi
+          max_glibc="$(objdump -T "$bin" \
+            | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1)"
+          echo "max GLIBC symbol: ${max_glibc:-none}"
+          newest="$(printf '%s\n%s\n' "$max_glibc" "GLIBC_2.28" \
+            | sort -Vu | tail -1)"
+          if [ "$newest" != "GLIBC_2.28" ]; then
+            echo "binary requires $max_glibc, newer than RHEL8 glibc 2.28" >&2
+            exit 1
+          fi
+          max_glibcxx="$(objdump -T "$bin" \
+            | grep -oE 'GLIBCXX_[0-9]+\.[0-9]+\.[0-9]+' | sort -Vu | tail -1 || true)"
+          echo "max GLIBCXX symbol: ${max_glibcxx:-none}"
+          "$bin" --version
+          "$bin" --help >/dev/null
+
+      - name: Package binary tarball
+        shell: bash
+        run: |
+          set -euxo pipefail
+          stage=dist/rio-rhel8-x86_64
+          mkdir -p "$stage"
+          install -m 0755 target/release/rio "$stage/rio"
+          install -m 0644 misc/rhel8/config.toml "$stage/config.toml"
+          install -m 0644 misc/rhel8/README.md "$stage/README.md"
+          install -m 0644 misc/rio.terminfo "$stage/rio.terminfo"
+          install -m 0644 misc/rio.desktop "$stage/rio.desktop"
+          install -m 0644 LICENSE "$stage/LICENSE"
+          tar -C dist -czf dist/rio-rhel8-x86_64.tar.gz rio-rhel8-x86_64
+          (cd dist && sha256sum rio-rhel8-x86_64.tar.gz \
+            > rio-rhel8-x86_64.tar.gz.sha256)
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rio-rhel8-x86_64
+          path: |
+            dist/rio-rhel8-x86_64.tar.gz
+            dist/rio-rhel8-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
