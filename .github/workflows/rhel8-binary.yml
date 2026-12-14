@@ -54,11 +54,11 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          dnf -y install dnf-plugins-core
+          dnf -y install dnf-plugins-core almalinux-release-devel
           # glslang (glslangValidator, needed by sugarloaf's build.rs
-          # to compile the Vulkan shaders) lives in the devel repo.
-          dnf config-manager --set-enabled powertools || \
-            dnf config-manager --set-enabled devel
+          # to compile the Vulkan shaders) is only in AlmaLinux's
+          # devel repo, not in BaseOS/AppStream/PowerTools.
+          dnf config-manager --set-enabled powertools
           dnf -y install \
             gcc gcc-c++ make cmake pkgconf-pkg-config python3 perl \
             git tar gzip binutils file curl \
