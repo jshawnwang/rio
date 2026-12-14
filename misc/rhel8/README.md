@@ -7,7 +7,8 @@ requires a newer glibc.
 
 This build is X11-only and has no `wgpu` feature (no RetroArch shader
 filters). It is meant for RHEL 8 / AlmaLinux 8 / Rocky 8 machines
-without a GPU, using Rio's CPU renderer.
+without a GPU: it defaults to Rio's CPU renderer, so first run does
+not need libvulkan or a Vulkan driver, with or without a config file.
 
 ## Install
 
@@ -15,21 +16,14 @@ without a GPU, using Rio's CPU renderer.
 tar -xzf rio-rhel8-x86_64.tar.gz
 mkdir -p ~/.local/bin ~/.config/rio
 install -m 0755 rio-rhel8-x86_64/rio ~/.local/bin/rio
-# Only if you do not already have a Rio config:
-cp rio-rhel8-x86_64/config.toml ~/.config/rio/config.toml
 rio --version
+rio
 ```
 
-If you already have `~/.config/rio/config.toml`, add this instead of
-copying the example:
-
-```toml
-[renderer]
-use-cpu = true
-```
-
-Without `use-cpu`, Rio tries the Vulkan backend and will fail or show
-a blank window on a machine with no GPU / Vulkan driver. The CPU
+No config file is required: this build defaults to the CPU renderer
+(the bundled `config.toml` example just makes that explicit). Only
+set `use-cpu = false` under `[renderer]` if the machine actually has
+a working Vulkan driver and you want the GPU backend. The CPU
 renderer is experimental: solid quads + glyphs only (no image
 overlays, GPU filters, or advanced underline styles).
 
