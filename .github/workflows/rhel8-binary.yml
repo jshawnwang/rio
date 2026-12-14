@@ -17,7 +17,8 @@ on:
   pull_request:
 
 permissions:
-  contents: read
+  # write is only used by the rolling `dev` prerelease step on main
+  contents: write
 
 concurrency:
   group: rhel8-binary-${{ github.ref }}
@@ -178,3 +179,72 @@ jobs:
             dist/rio-rhel8-x86_64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 30
+
+      # Rolling public prerelease so the binary can be fetched with
+      # plain wget (Actions artifacts need a signed-in session and
+      # expire). Main only, never on PRs, never a formal release:
+      # the `dev` tag/release is replaced on every main build.
+      - name: Publish rolling dev prerelease (main only)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYEOF'
+          import json, os, urllib.request, urllib.error
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["GITHUB_SHA"]
+          token = os.environ["GH_TOKEN"]
+          api = f"https://api.github.com/repos/{repo}"
+
+          def call(method, url, data=None, ctype="application/json"):
+              req = urllib.request.Request(url, method=method, data=data)
+              req.add_header("Authorization", f"Bearer {token}")
+              req.add_header("Accept", "application/vnd.github+json")
+              req.add_header("Content-Type", ctype)
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      body = r.read()
+                      return r.status, json.loads(body) if body else {}
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      return 404, {}
+                  raise SystemExit(f"{method} {url} -> {e.code}: {e.read().decode()[:500]}")
+
+          # Replace the previous rolling release + tag.
+          status, rel = call("GET", f"{api}/releases/tags/dev")
+          if status == 200:
+              call("DELETE", f"{api}/releases/{rel['id']}")
+              call("DELETE", f"{api}/git/refs/tags/dev")
+
+          body = (
+              "Rolling dev build of the RHEL8 / no-GPU Rio binary "
+              f"(commit {sha}). Not a formal release.\n\n"
+              "```sh\n"
+              f"wget https://github.com/{repo}/releases/download/dev/rio-rhel8-x86_64.tar.gz\n"
+              f"wget https://github.com/{repo}/releases/download/dev/rio-rhel8-x86_64.tar.gz.sha256\n"
+              "sha256sum -c rio-rhel8-x86_64.tar.gz.sha256\n"
+              "tar -xzf rio-rhel8-x86_64.tar.gz\n"
+              "install -m 0755 rio-rhel8-x86_64/rio ~/.local/bin/rio\n"
+              "rio\n```\n\n"
+              "CPU renderer by default, no config or libvulkan needed. "
+              "See misc/rhel8/README.md in the tarball for runtime libraries."
+          )
+          status, rel = call("POST", f"{api}/releases", json.dumps({
+              "tag_name": "dev",
+              "target_commitish": sha,
+              "name": "dev (RHEL8 binary, rolling)",
+              "body": body,
+              "prerelease": True,
+          }).encode())
+          print("release:", rel["html_url"])
+          upload = rel["upload_url"].split("{")[0]
+          for name in ("rio-rhel8-x86_64.tar.gz", "rio-rhel8-x86_64.tar.gz.sha256"):
+              with open(f"dist/{name}", "rb") as f:
+                  data = f.read()
+              status, asset = call("POST", f"{upload}?name={name}", data,
+                                   "application/octet-stream")
+              print("asset:", asset["browser_download_url"], asset["size"])
+          PYEOF
