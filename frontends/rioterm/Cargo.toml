@@ -112,6 +112,9 @@ wayland = [
     "rio-window/wayland-dlopen",
 ]
 wgpu = ["sugarloaf/wgpu", "rio-backend/wgpu"]
+# See rio-backend's `cpu-default`: CPU rasterizer by default, no
+# libvulkan needed unless the user config sets `use-cpu = false`.
+cpu-default = ["rio-backend/cpu-default"]
 
 # "rio-window/wayland-csd-adwaita-crossfont",
 

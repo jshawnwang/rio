@@ -49,3 +49,9 @@ wayland = ["rio-vt/wayland"]
 # native Vulkan/Metal backends aren't available, and as an opt-in for
 # librashader CRT/scanline filters on Linux/macOS). Implies `renderer`.
 wgpu = ["renderer", "dep:wgpu", "sugarloaf/wgpu", "rio-vt/wgpu"]
+# Default to the CPU rasterizer when the user config does not set
+# `renderer.use-cpu`. For builds targeting machines without a GPU /
+# Vulkan loader (e.g. the RHEL8 binary), where the default Vulkan
+# backend would fail to load libvulkan. Users can still opt back
+# into Vulkan with `use-cpu = false` in their config.
+cpu-default = []

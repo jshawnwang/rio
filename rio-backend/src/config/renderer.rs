@@ -30,7 +30,11 @@ pub struct Renderer {
 }
 
 fn default_use_cpu() -> bool {
-    false
+    // Builds with the `cpu-default` feature (e.g. the RHEL8 binary for
+    // no-GPU machines) default to the CPU rasterizer so first run does
+    // not need libvulkan / a Vulkan driver. An explicit
+    // `use-cpu = false` in the user config still selects Vulkan.
+    cfg!(feature = "cpu-default")
 }
 
 fn default_disable_occluded_render() -> bool {
@@ -101,5 +105,26 @@ impl Display for Backend {
             Backend::Vulkan => write!(f, "Vulkan"),
             Backend::Webgpu => write!(f, "Webgpu"),
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn use_cpu_default_follows_cpu_default_feature() {
+        assert_eq!(Renderer::default().use_cpu, cfg!(feature = "cpu-default"));
+        // A config without a [renderer] section gets the same default.
+        let renderer: Renderer = toml::from_str("").unwrap();
+        assert_eq!(renderer.use_cpu, cfg!(feature = "cpu-default"));
+    }
+
+    #[test]
+    fn explicit_use_cpu_config_wins_over_default() {
+        let renderer: Renderer = toml::from_str("use-cpu = false").unwrap();
+        assert!(!renderer.use_cpu);
+        let renderer: Renderer = toml::from_str("use-cpu = true").unwrap();
+        assert!(renderer.use_cpu);
     }
 }

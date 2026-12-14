@@ -1,5 +1,6 @@
-# Rio config for RHEL 8 machines without a GPU.
-# Copy to ~/.config/rio/config.toml
+# Optional Rio config for RHEL 8 machines without a GPU.
+# This build already defaults to the CPU renderer; copy to
+# ~/.config/rio/config.toml only to make it explicit.
 #
 # use-cpu selects Rio's CPU rasterizer (tiny-skia) instead of the
 # Vulkan/GPU pipeline, so no GPU or Vulkan driver is required.
