@@ -4,23 +4,17 @@ name: RHEL8 binary
 # built inside an AlmaLinux 8 container so the result links against the
 # RHEL 8 system libraries instead of a newer distro's. No RPM.
 #
-# X11-only and without the `wgpu` feature: the target machines are
-# headless / no-GPU VMs, where Rio runs on its CPU renderer
-# (`[renderer] use-cpu = true`, see misc/rhel8/config.toml). The native
-# Vulkan backend is still compiled in, but it is only loaded when the
-# CPU renderer is not selected.
+# X11-only, without the `wgpu` feature, and with `cpu-default`: the
+# target machines are headless / no-GPU, so Rio defaults to its CPU
+# renderer and first run does not need libvulkan or a Vulkan driver.
+# The native Vulkan backend is still compiled in, but it is only
+# loaded when the user config explicitly sets `use-cpu = false`.
 
 on:
   workflow_dispatch:
   push:
-    branches: [build/rhel8-binary]
-    paths:
-      - ".github/workflows/rhel8-binary.yml"
-      - "misc/rhel8/**"
+    branches: [main]
   pull_request:
-    paths:
-      - ".github/workflows/rhel8-binary.yml"
-      - "misc/rhel8/**"
 
 permissions:
   contents: read
@@ -65,7 +59,7 @@ jobs:
             fontconfig-devel freetype-devel expat-devel \
             libxcb-devel libX11-devel \
             libxkbcommon-devel libxkbcommon-x11-devel \
-            glslang
+            glslang xorg-x11-server-Xvfb dejavu-sans-fonts
           # No `| head` here: under pipefail the writer can die with
           # SIGPIPE (exit 141) once head closes the pipe.
           glslangValidator --version
@@ -82,12 +76,19 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Build rio (X11, no wgpu)
+      - name: Test cpu-default renderer default
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cargo test --locked -p rio-backend --features cpu-default \
+            config::renderer::tests
+
+      - name: Build rio (X11, CPU renderer by default, no wgpu)
         shell: bash
         run: |
           set -euxo pipefail
           cargo build --locked -p rioterm --release \
-            --no-default-features --features x11
+            --no-default-features --features x11,cpu-default
 
       - name: Verify RHEL8 compatibility and smoke-test
         shell: bash
@@ -114,6 +115,34 @@ jobs:
           echo "max GLIBCXX symbol: ${max_glibcxx:-none}"
           "$bin" --version
           "$bin" --help >/dev/null
+          # The no-GPU binary must not directly link libvulkan; the
+          # Vulkan backend dlopens it only when explicitly selected.
+          readelf -d "$bin" | grep NEEDED
+          if readelf -d "$bin" | grep -qi vulkan; then
+            echo "binary directly links libvulkan" >&2
+            exit 1
+          fi
+          # Real first-run smoke test: no user config at all, under
+          # Xvfb. With cpu-default this must stay up on the CPU
+          # renderer instead of dying on missing libvulkan. timeout
+          # exit 124 means rio was still running when killed.
+          mkdir -p /tmp/rio-home
+          set +e
+          HOME=/tmp/rio-home XDG_CONFIG_HOME=/tmp/rio-home/.config \
+            RIO_LOG_LEVEL=info \
+            timeout 10 xvfb-run -a "$bin" > /tmp/rio-xvfb.log 2>&1
+          rc=$?
+          set -e
+          cat /tmp/rio-xvfb.log
+          if [ "$rc" -ne 124 ]; then
+            echo "rio exited early under Xvfb (rc=$rc), expected timeout 124" >&2
+            exit 1
+          fi
+          if grep -qi 'libvulkan\|Vulkan loader' /tmp/rio-xvfb.log; then
+            echo "rio tried to load Vulkan on the CPU-default path" >&2
+            exit 1
+          fi
+          echo "Xvfb no-config CPU-renderer smoke test: PASS"
 
       - name: Package binary tarball
         shell: bash
