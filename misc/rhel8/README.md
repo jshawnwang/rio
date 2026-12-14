@@ -13,6 +13,9 @@ not need libvulkan or a Vulkan driver, with or without a config file.
 ## Install
 
 ```sh
+wget https://github.com/jshawnwang/rio/releases/download/dev/rio-rhel8-x86_64.tar.gz
+wget https://github.com/jshawnwang/rio/releases/download/dev/rio-rhel8-x86_64.tar.gz.sha256
+sha256sum -c rio-rhel8-x86_64.tar.gz.sha256
 tar -xzf rio-rhel8-x86_64.tar.gz
 mkdir -p ~/.local/bin ~/.config/rio
 install -m 0755 rio-rhel8-x86_64/rio ~/.local/bin/rio
