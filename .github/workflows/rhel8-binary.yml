@@ -61,7 +61,7 @@ jobs:
             libxcb-devel libX11-devel \
             libxkbcommon-devel libxkbcommon-x11-devel \
             glslang xorg-x11-server-Xvfb dejavu-sans-fonts \
-            libXi libXcursor libXrandr libXext libXfixes
+            libXi libXcursor libXrandr libXext libXfixes tcsh
           # No `| head` here: under pipefail the writer can die with
           # SIGPIPE (exit 141) once head closes the pipe.
           glslangValidator --version
@@ -153,6 +153,21 @@ jobs:
             exit 1
           fi
           echo "Xvfb no-config CPU-renderer smoke test: PASS"
+          # Same launch with tcsh as the user's shell: the default
+          # shell args are --login, which tcsh rejects (only -l);
+          # rio must translate it or the window closes immediately.
+          set +e
+          HOME=/tmp/rio-home XDG_CONFIG_HOME=/tmp/rio-home/.config \
+            SHELL=/bin/tcsh RIO_LOG_LEVEL=info \
+            timeout 10 xvfb-run -a "$bin" > /tmp/rio-xvfb-tcsh.log 2>&1
+          rc=$?
+          set -e
+          cat /tmp/rio-xvfb-tcsh.log
+          if [ "$rc" -ne 124 ]; then
+            echo "rio exited early under Xvfb with tcsh (rc=$rc), expected timeout 124" >&2
+            exit 1
+          fi
+          echo "Xvfb tcsh-shell smoke test: PASS"
 
       - name: Package binary tarball
         shell: bash

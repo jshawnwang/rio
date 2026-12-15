@@ -212,6 +212,95 @@ fn spawned_program_name(config: &ContextManagerConfig) -> String {
         .unwrap_or(program)
 }
 
+/// The default shell args are `["--login"]`, which bash/zsh/fish
+/// accept but csh/tcsh and sh/ash/dash/ksh/mksh do not: they only
+/// know `-l` and exit immediately on `--login`, closing the
+/// window. Translate dynamically at spawn time, whether the
+/// program came from config or from the user's default shell
+/// ($SHELL/passwd), so no config edit is needed per shell.
+fn normalize_shell_args(program: Option<&str>, args: &[String]) -> Vec<String> {
+    let resolved = match program {
+        Some(program) if !program.is_empty() => program.to_string(),
+        _ => {
+            #[cfg(unix)]
+            {
+                teletypewriter::default_shell_program()
+            }
+            #[cfg(not(unix))]
+            {
+                String::from("powershell")
+            }
+        }
+    };
+    let name = std::path::Path::new(&resolved)
+        .file_name()
+        .map(|name| name.to_string_lossy().trim_start_matches('-').to_string())
+        .unwrap_or(resolved);
+    if !matches!(
+        name.as_str(),
+        "tcsh" | "csh" | "sh" | "ash" | "dash" | "ksh" | "mksh"
+    ) {
+        return args.to_vec();
+    }
+    if args == ["--login"] {
+        return vec![String::from("-l")];
+    }
+    args.iter()
+        .filter(|arg| *arg != "--login")
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod normalize_shell_args_tests {
+    use super::normalize_shell_args;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn tcsh_login_flag_is_translated() {
+        assert_eq!(
+            normalize_shell_args(Some("/bin/tcsh"), &args(&["--login"])),
+            args(&["-l"])
+        );
+        assert_eq!(
+            normalize_shell_args(Some("csh"), &args(&["--login"])),
+            args(&["-l"])
+        );
+        assert_eq!(
+            normalize_shell_args(Some("/bin/tcsh"), &args(&["-i"])),
+            args(&["-i"])
+        );
+        // -l is only valid as the sole tcsh flag.
+        assert_eq!(
+            normalize_shell_args(Some("/bin/tcsh"), &args(&["--login", "-i"])),
+            args(&["-i"])
+        );
+    }
+
+    #[test]
+    fn posix_shells_login_flag_is_translated() {
+        for shell in ["/bin/sh", "/bin/ash", "/bin/dash", "/bin/ksh", "/bin/mksh"] {
+            assert_eq!(
+                normalize_shell_args(Some(shell), &args(&["--login"])),
+                args(&["-l"])
+            );
+        }
+    }
+
+    #[test]
+    fn other_shells_keep_login_flag() {
+        for shell in ["/bin/bash", "/bin/zsh", "/usr/bin/fish"] {
+            assert_eq!(
+                normalize_shell_args(Some(shell), &args(&["--login"])),
+                args(&["--login"])
+            );
+        }
+    }
+}
+
 pub fn create_dead_context<T: rio_backend::event::EventListener>(
     event_proxy: T,
     window_id: WindowId,
@@ -348,12 +437,13 @@ impl<T: EventListener + Clone + std::marker::Send + 'static> ContextManager<T> {
             crate::shell_integration::SpawnIntegration::default()
         };
         let (shell_program, shell_args) = match &integration.command {
-            Some((program, args)) => (program.as_deref(), args.as_slice()),
+            Some((program, args)) => (program.as_deref(), args.clone()),
             None => (
                 config.shell.program.as_deref(),
-                config.shell.args.as_slice(),
+                normalize_shell_args(config.shell.program.as_deref(), &config.shell.args),
             ),
         };
+        let shell_args = shell_args.as_slice();
 
         let pty;
         #[cfg(not(target_os = "windows"))]
