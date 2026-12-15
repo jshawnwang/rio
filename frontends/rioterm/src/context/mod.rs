@@ -245,7 +245,10 @@ fn normalize_shell_args(program: Option<&str>, args: &[String]) -> Vec<String> {
     if args == ["--login"] {
         return vec![String::from("-l")];
     }
-    args.iter().filter(|arg| *arg != "--login").cloned().collect()
+    args.iter()
+        .filter(|arg| *arg != "--login")
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
