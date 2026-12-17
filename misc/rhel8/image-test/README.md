@@ -17,6 +17,16 @@ clear; python3 rio-image-test.py sixel
 clear; python3 rio-image-test.py iterm2
 ```
 
+If no card paints, ask the terminal directly:
+
+```sh
+python3 rio-image-test.py query
+```
+
+It prints `TERM`, the kitty graphics query reply (`i=31;OK` means
+decoded), and whether DA1 advertises sixel (attribute 4). That
+splits "protocol not decoded" from "decoded but not painted".
+
 Run in a plain Rio shell first, not inside tmux or another TUI.
 Each run should show a 240x120 card (red/green/blue/yellow quadrants,
 white diagonal; see `test-card.png`) between the `---` label lines.

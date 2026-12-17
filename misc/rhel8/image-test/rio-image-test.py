@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Gate 0: does CPU Rio paint terminal images? Stdlib only, no chafa needed.
 
-Usage: python3 rio-image-test.py kitty|sixel|iterm2
+Usage: python3 rio-image-test.py kitty|sixel|iterm2|query
 Draws a 240x120 test card: red/green/blue/yellow quadrants + white diagonal.
 If you see the card, that protocol paints in this Rio build/renderer.
+`query` asks the terminal itself: kitty graphics support (a=q) and
+sixel in the DA1 reply (attribute 4), and prints TERM. Run it when
+the cards do not paint, to split "protocol not decoded" from
+"decoded but not painted".
 """
-import base64, struct, sys, zlib
+import base64, os, select, struct, sys, zlib
 
 W, H = 240, 120
 RED, GREEN, BLUE, YELLOW, WHITE = (230, 40, 40), (40, 200, 90), (50, 90, 230), (240, 200, 40), (255, 255, 255)
@@ -59,8 +63,40 @@ def iterm2(out):
     data = base64.b64encode(png_bytes()).decode()
     out.write(f"\x1b]1337;File=inline=1;width=32;height=8;preserveAspectRatio=0:{data}\a\n")
 
+def query(out):
+    print(f"TERM={os.environ.get('TERM', '?')} "
+          f"TERM_PROGRAM={os.environ.get('TERM_PROGRAM', '?')}")
+    if not sys.stdin.isatty():
+        print("stdin is not a tty; run query directly in the terminal")
+        return
+    import termios, tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        # Kitty graphics query (id 31, 1x1 RGB) + DA1 for sixel attr 4.
+        out.write("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
+        out.write("\x1b[c")
+        out.flush()
+        data = b""
+        while select.select([fd], [], [], 1.0)[0]:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            data += chunk
+            if b"OK" in data and b"c" in data:
+                break
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    print(f"reply: {data!r}")
+    print("kitty graphics:", "YES (OK reply)" if b"i=31;OK" in data else "no OK reply")
+    print("sixel (DA1 attr 4):", "YES" if b";4" in data or b"[?4" in data else "not in DA1 reply")
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "query":
+        query(sys.stdout)
+        return 0
     fn = {"kitty": kitty, "sixel": sixel, "iterm2": iterm2}.get(mode)
     if not fn:
         print(__doc__)
