@@ -43,6 +43,32 @@ impl CpuCache {
     }
 }
 
+/// Whole-window snapshot state for the CPU renderer.
+///
+/// `requested` is set by `Sugarloaf::request_snapshot` and consumed
+/// by the next `render_cpu` frame: that frame bypasses the
+/// frame-hash skip (an unchanged screen must still repaint to be
+/// captured), copies the finished buffer into `image` before
+/// present, and clears `requested`. If the frame cannot paint
+/// (zero-size window, buffer acquisition failure) `requested`
+/// stays set so a later frame retries.
+#[derive(Default)]
+pub struct SnapshotCapture {
+    pub requested: bool,
+    pub image: Option<crate::sugarloaf::WindowSnapshot>,
+}
+
+/// Whether this frame can be skipped because nothing changed.
+/// A pending snapshot request always forces a repaint.
+fn should_skip_frame(
+    has_last: bool,
+    last_frame_hash: u64,
+    frame_hash: u64,
+    snapshot_requested: bool,
+) -> bool {
+    has_last && last_frame_hash == frame_hash && !snapshot_requested
+}
+
 #[derive(Hash, Eq, PartialEq, Clone, Copy)]
 struct GlyphKey {
     atlas_x: u16,
@@ -291,6 +317,7 @@ pub fn render_cpu(
     grids: &mut [(&mut crate::grid::GridRenderer, crate::grid::GridUniforms)],
     text: &crate::text::Text,
     images: &ImageLayers,
+    snapshot: &mut SnapshotCapture,
 ) {
     // Flatten and z-sort image overlays once. The sort is stable and
     // each panel's vec arrives ordered (z, image_id, placement_id)
@@ -371,7 +398,12 @@ pub fn render_cpu(
         h.finish()
     };
 
-    if cache.has_last && cache.last_frame_hash == frame_hash {
+    if should_skip_frame(
+        cache.has_last,
+        cache.last_frame_hash,
+        frame_hash,
+        snapshot.requested,
+    ) {
         return;
     }
     cache.last_frame_hash = frame_hash;
@@ -554,6 +586,19 @@ pub fn render_cpu(
     // island, etc. Sits on top of grids + UI quads so labels never
     // get hidden by panel borders or the cursor.
     text.render_cpu(&mut buffer, ctx.width_px, ctx.height_px);
+
+    // Snapshot: copy the finished frame (cells + image overlays +
+    // UI overlays, exactly as drawn) before present consumes the
+    // buffer.
+    if snapshot.requested {
+        let pixel_count = (ctx.width_px as usize) * (ctx.height_px as usize);
+        snapshot.image = Some(crate::sugarloaf::WindowSnapshot {
+            width: ctx.width_px,
+            height: ctx.height_px,
+            pixels: buffer[..pixel_count.min(buffer.len())].to_vec(),
+        });
+        snapshot.requested = false;
+    }
 
     if let Err(e) = buffer.present() {
         log::error!("softbuffer present failed: {e}");
@@ -1241,5 +1286,28 @@ mod image_overlay_tests {
         let image = vec![0u8; 2 * 2 * 4]; // all alpha 0
         draw_image_overlay(&mut buf, 2, 2, &overlay(0.0, 0.0, 2.0, 2.0), 2, 2, &image);
         assert!(buf.iter().all(|&px| px == 0x0012_3456));
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_frame_skips_without_snapshot_request() {
+        assert!(should_skip_frame(true, 42, 42, false));
+    }
+
+    #[test]
+    fn snapshot_request_bypasses_frame_skip() {
+        // Same hash as last frame, but a snapshot was requested:
+        // the frame must repaint so it can be captured.
+        assert!(!should_skip_frame(true, 42, 42, true));
+    }
+
+    #[test]
+    fn changed_or_first_frame_never_skips() {
+        assert!(!should_skip_frame(true, 42, 43, false));
+        assert!(!should_skip_frame(false, 0, 0, false));
     }
 }
