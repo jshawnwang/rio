@@ -45,6 +45,8 @@ pub enum Modal {
     /// The paste confirmation dialog, holding a paste that could run
     /// commands.
     ConfirmPaste,
+    /// The X-window capture confirmation dialog.
+    ConfirmCapture,
     /// The error assistant; `report_error` can activate it WITHOUT
     /// leaving `RoutePath::Terminal`.
     Assistant,
@@ -207,6 +209,9 @@ impl Route<'_> {
         }
         if self.window.screen.renderer.confirm_paste.is_active() {
             return Some(Modal::ConfirmPaste);
+        }
+        if self.window.screen.renderer.xwindow.is_confirm_active() {
+            return Some(Modal::ConfirmCapture);
         }
         // Only hard errors are modal: a warning toast (font not
         // found on live reload, say) renders over a WORKING terminal
@@ -486,6 +491,30 @@ impl Route<'_> {
                             self.request_overlay_redraw();
                         }
                         _ => {}
+                    }
+                }
+                true
+            }
+
+            Modal::ConfirmCapture => {
+                if key_event.state == rio_window::event::ElementState::Pressed {
+                    let acted = match &key_event.logical_key {
+                        Key::Character(c) if c.as_str() == "y" || c.as_str() == "Y" => {
+                            self.window.screen.renderer.xwindow.confirm_pending()
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            self.window.screen.renderer.xwindow.confirm_pending()
+                        }
+                        Key::Character(c) if c.as_str() == "n" || c.as_str() == "N" => {
+                            self.window.screen.renderer.xwindow.cancel_pending()
+                        }
+                        Key::Named(NamedKey::Escape) => {
+                            self.window.screen.renderer.xwindow.cancel_pending()
+                        }
+                        _ => false,
+                    };
+                    if acted {
+                        self.request_overlay_redraw();
                     }
                 }
                 true
