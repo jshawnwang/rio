@@ -6307,6 +6307,40 @@ impl<U: EventListener> Handler for Crosswords<U> {
         );
     }
 
+    fn x_window_capture(&mut self, request: crate::event::XWindowRequest) {
+        // `op=query` is answered here, synchronously, in parser
+        // order: clients probe with query + a DA1 fence in one
+        // write and stop reading at the DA1 reply, so an ack that
+        // crossed to the frontend event loop and back would land
+        // after the fence and leak into the program as input.
+        // The answer is necessarily coarse (capture compiled in +
+        // DISPLAY set); the frontend still has the final say on
+        // `start` (Wayland session, unknown window, self, denied).
+        if request.op == crate::event::XWindowOp::Query {
+            let display = std::env::var_os("DISPLAY");
+            self.reply(
+                xwindow_query_ack(
+                    cfg!(all(feature = "xwindow-capture", target_os = "linux")),
+                    display.as_deref(),
+                )
+                .to_string(),
+            );
+            return;
+        }
+        // The frontend owns capture state and the confirm dialog.
+        // `start`/`rect`/`stop` are never acked: an asynchronous
+        // ack would land during TUI runtime and leak into the
+        // program as typed input. The dialog and the capture
+        // appearing (or not) are the feedback.
+        self.event_proxy.send_event(
+            RioEvent::XWindowCapture {
+                route_id: self.route_id,
+                request,
+            },
+            self.window_id,
+        );
+    }
+
     fn glyph_query(&mut self, cp: u32) {
         // Defer to the frontend: only it has access to both the per-
         // route registry and the FontLibrary, so only it can compute
@@ -6328,6 +6362,21 @@ impl<U: EventListener> Handler for Crosswords<U> {
         &mut self,
     ) -> Option<&mut crate::ansi::kitty_graphics_protocol::KittyGraphicsState> {
         Some(&mut self.graphics.kitty_chunking_state)
+    }
+}
+
+/// The synchronous `op=query` ack for X-window capture: ok=1 only
+/// when the frontend capture implementation is compiled in and an
+/// X display is named. Pure so the decision is unit-testable
+/// without mutating the process environment.
+fn xwindow_query_ack(
+    compiled_in: bool,
+    display: Option<&std::ffi::OsStr>,
+) -> &'static str {
+    if compiled_in && display.is_some_and(|d| !d.is_empty()) {
+        "\x1b_XW;v=1;op=ack;ok=1\x1b\\"
+    } else {
+        "\x1b_XW;v=1;op=ack;ok=0;reason=unsupported\x1b\\"
     }
 }
 
@@ -14112,6 +14161,69 @@ mod tests {
         cw.set_reply_sink(None);
         cw.identify_terminal(None);
         assert_eq!(replies(&events), 2, "events again once unrouted");
+    }
+
+    // `op=query` is acked synchronously in parser order, ahead of
+    // the DA1 fence clients probe with, and never reaches the
+    // frontend as an event; start still goes to the frontend and
+    // is not acked here.
+    #[test]
+    fn xwindow_query_acks_synchronously_before_da1_fence() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            xwindow_query_ack(true, Some(OsStr::new(":0"))),
+            "\x1b_XW;v=1;op=ack;ok=1\x1b\\"
+        );
+        for (compiled, display) in [
+            (false, Some(OsStr::new(":0"))),
+            (true, None),
+            (true, Some(OsStr::new(""))),
+        ] {
+            assert_eq!(
+                xwindow_query_ack(compiled, display),
+                "\x1b_XW;v=1;op=ack;ok=0;reason=unsupported\x1b\\",
+                "compiled={compiled} display={display:?}"
+            );
+        }
+
+        let (mut cw, events) = make_crosswords_with_events(3);
+        let sunk = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        cw.set_reply_sink(Some(ReplySink(Box::new({
+            let sunk = std::sync::Arc::clone(&sunk);
+            move |reply| sunk.lock().unwrap().push(reply)
+        }))));
+        let mut parser = crate::performer::handler::Processor::default();
+        parser.advance(&mut cw, b"\x1b_XW;v=1;op=query\x1b\\\x1b[c");
+        let queued: Vec<String> = sunk.lock().unwrap().drain(..).collect();
+        assert_eq!(queued.len(), 2, "ack then DA1, in parser order");
+        assert!(
+            queued[0].starts_with("\x1b_XW;v=1;op=ack;ok="),
+            "ack first: {:?}",
+            queued[0]
+        );
+        assert_eq!(queued[1], "\x1b[?62;4;6;22;52c");
+        assert!(
+            !events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, RioEvent::XWindowCapture { .. })),
+            "query sends no frontend event"
+        );
+
+        parser.advance(
+            &mut cw,
+            b"\x1b_XW;v=1;op=start;xid=42;col=0;row=0;cols=10;rows=5\x1b\\",
+        );
+        assert!(sunk.lock().unwrap().is_empty(), "start is not acked here");
+        assert_eq!(
+            events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e, RioEvent::XWindowCapture { .. }))
+                .count(),
+            1,
+            "start reaches the frontend"
+        );
     }
 
     // The bulk codepoint path under mode 2027. Every sample is written
