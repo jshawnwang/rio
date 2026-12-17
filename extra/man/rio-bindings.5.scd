@@ -45,6 +45,9 @@ Multiple modifiers can be combined with "|", for example: "ctrl|shift".
 *Super+Comma* (macOS) / *Ctrl+Comma* (Linux/Windows)
 	Open configuration editor.
 
+*Super+Shift+S* (macOS) / *Ctrl+Shift+S* (Linux/Windows)
+	Save a whole-window PNG snapshot to ~/Pictures (CPU renderer only).
+
 ## Text Operations
 
 *Super+C* (macOS) / *Ctrl+Shift+C* (Linux/Windows)
@@ -249,6 +252,13 @@ action = "CreateWindow"
 	clipboard, without its prompt or command line. Needs shell integration that
 	sends OSC 133 marks; does nothing on the alternate screen or when the
 	command printed nothing.
+
+*Screenshot*
+	Save a whole-window PNG snapshot to ~/Pictures as
+	rio-YYYYMMDD-HHMMSS.png (a numeric suffix is added instead of
+	overwriting an existing file). CPU renderer only; on GPU backends
+	nothing is saved and a message is logged. Window opacity does not
+	survive into the PNG.
 
 *IncreaseFontSize*
 	Increase font size.

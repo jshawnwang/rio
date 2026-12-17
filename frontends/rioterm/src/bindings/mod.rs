@@ -271,6 +271,7 @@ impl From<String> for Action {
             "toggleappearancetheme" => Some(Action::ToggleAppearanceTheme),
             "togglefullscreen" => Some(Action::ToggleFullscreen),
             "opencommandpalette" => Some(Action::OpenCommandPalette),
+            "screenshot" => Some(Action::Screenshot),
             "none" => Some(Action::None),
             _ => None,
         };
@@ -527,6 +528,10 @@ pub enum Action {
 
     /// Toggle the command palette overlay.
     OpenCommandPalette,
+
+    /// Save a whole-window PNG snapshot to `~/Pictures`
+    /// (CPU renderer only).
+    Screenshot,
 
     /// Allow receiving char input.
     ReceiveChar,
@@ -1139,6 +1144,7 @@ pub fn platform_key_bindings(
         "n", ModifiersState::SUPER; Action::WindowCreateNew;
         ",", ModifiersState::SUPER; Action::ConfigEditor;
         "p", ModifiersState::SUPER | ModifiersState::SHIFT; Action::OpenCommandPalette;
+        "s", ModifiersState::SUPER | ModifiersState::SHIFT; Action::Screenshot;
 
         // Search
         "f", ModifiersState::SUPER, ~BindingMode::SEARCH; Action::SearchForward;
@@ -1221,6 +1227,7 @@ pub fn platform_key_bindings(
         "n", ModifiersState::CONTROL | ModifiersState::SHIFT; Action::WindowCreateNew;
         ",", ModifiersState::CONTROL | ModifiersState::SHIFT; Action::ConfigEditor;
         "p", ModifiersState::CONTROL | ModifiersState::SHIFT; Action::OpenCommandPalette;
+        "s", ModifiersState::CONTROL | ModifiersState::SHIFT; Action::Screenshot;
 
         // Search
         "f", ModifiersState::CONTROL | ModifiersState::SHIFT, ~BindingMode::SEARCH; Action::SearchForward;
@@ -1289,6 +1296,7 @@ pub fn platform_key_bindings(
         Key::Named(Backspace), ModifiersState::CONTROL, ~BindingMode::VI; Action::Esc("\u{0017}".into());
         Key::Named(Space), ModifiersState::CONTROL | ModifiersState::SHIFT; Action::ToggleViMode;
         "p", ModifiersState::CONTROL | ModifiersState::SHIFT; Action::OpenCommandPalette;
+        "s", ModifiersState::CONTROL | ModifiersState::SHIFT; Action::Screenshot;
 
         // Search
         "f", ModifiersState::CONTROL | ModifiersState::SHIFT, ~BindingMode::SEARCH; Action::SearchForward;
@@ -1814,5 +1822,24 @@ mod tests {
         assert_eq!(new_bindings.len(), 1);
 
         assert_eq!(&new_bindings[0].action, &Action::Scroll(1));
+    }
+
+    #[test]
+    fn screenshot_action_parses_from_config_string() {
+        assert_eq!(Action::from(String::from("Screenshot")), Action::Screenshot);
+        assert_eq!(Action::from(String::from("screenshot")), Action::Screenshot);
+
+        // And through a full config binding, so it is not rejected
+        // as an unknown action.
+        let config_bindings = vec![ConfigKeyBinding {
+            key: String::from("s"),
+            action: String::from("Screenshot"),
+            with: String::from("ctrl|shift"),
+            esc: String::from(""),
+            mode: String::from(""),
+        }];
+        let new_bindings = config_key_bindings(config_bindings, vec![]);
+        assert_eq!(new_bindings.len(), 1);
+        assert_eq!(new_bindings[0].action, Action::Screenshot);
     }
 }

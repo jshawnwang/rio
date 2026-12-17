@@ -92,6 +92,9 @@ pub enum PaletteAction {
     SearchBackward,
     ClearHistory,
     CloseCurrentSplitOrTab,
+    /// Save a whole-window PNG snapshot to `~/Pictures`
+    /// (CPU renderer only).
+    Screenshot,
     /// Browse the family names of every registered font. Does NOT
     /// execute a one-shot action — the palette stays open with the
     /// font list as its contents. Handled by `router`, not
@@ -221,6 +224,11 @@ const COMMANDS: &[Command] = &[
         title: "Clear History",
         shortcut: "",
         action: PaletteAction::ClearHistory,
+    },
+    Command {
+        title: "Save Window Snapshot (PNG)",
+        shortcut: "",
+        action: PaletteAction::Screenshot,
     },
     Command {
         title: "List Fonts",
