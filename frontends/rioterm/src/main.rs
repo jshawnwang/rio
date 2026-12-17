@@ -25,6 +25,7 @@ mod scheduler;
 mod screen;
 mod shell_integration;
 mod watcher;
+mod xwindow;
 
 use clap::Parser;
 use log::LevelFilter;

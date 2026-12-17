@@ -12,7 +12,7 @@ use crate::watcher::configuration_file_updates;
     not(target_os = "windows")
 ))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use raw_window_handle::HasDisplayHandle;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
 use rio_backend::clipboard::{Clipboard, ClipboardType};
 use rio_backend::config::colors::{ColorRgb, NamedColor};
 use rio_window::application::ApplicationHandler;
@@ -30,6 +30,7 @@ use rio_window::platform::macos::WindowExtMacOS;
 use rio_window::window::WindowId;
 use rio_window::window::{CursorIcon, Fullscreen};
 use std::error::Error;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub struct Application<'a> {
@@ -785,6 +786,124 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                     }
                 }
             }
+            RioEventType::Rio(RioEvent::XWindowCapture { route_id, request }) => {
+                if let Some(route) = self.router.routes.get_mut(&window_id) {
+                    // Rio's own X window id, when Rio runs on X11:
+                    // proof of an X session and the self-capture guard.
+                    let own_xid =
+                        route.window.winit_window.window_handle().ok().and_then(
+                            |handle| match handle.as_raw() {
+                                RawWindowHandle::Xlib(h) => Some(h.window as u32),
+                                RawWindowHandle::Xcb(h) => Some(h.window.get()),
+                                _ => None,
+                            },
+                        );
+                    let is_stop = request.op == rio_backend::event::XWindowOp::Stop;
+                    route.window.screen.renderer.xwindow.handle_request(
+                        route_id,
+                        request,
+                        self.event_proxy.clone(),
+                        window_id.into(),
+                        own_xid,
+                    );
+                    if is_stop {
+                        route.window.screen.sugarloaf.remove_image(
+                            rio_backend::sugarloaf::route_image_key(
+                                route_id,
+                                crate::xwindow::XWINDOW_IMAGE_KEY,
+                            ),
+                        );
+                        route.window.screen.sugarloaf.clear_image_overlays_for(
+                            crate::xwindow::overlay_panel_key(route_id),
+                        );
+                    }
+                    // Rect/hide/confirm changes must repaint even
+                    // when the terminal itself is undamaged.
+                    if let Some(ctx_item) =
+                        route.window.screen.ctx_mut().get_by_route_id(route_id)
+                    {
+                        ctx_item.val.renderable_content.pending_update.set_dirty();
+                    }
+                    route.request_redraw();
+                }
+            }
+            RioEventType::Rio(RioEvent::XWindowFrame {
+                route_id,
+                width,
+                height,
+                pixels,
+            }) => {
+                if let Some(route) = self.router.routes.get_mut(&window_id) {
+                    if route
+                        .window
+                        .screen
+                        .context_manager
+                        .get_by_route_id(route_id)
+                        .is_none()
+                    {
+                        // Route closed; stop the capture thread.
+                        route.window.screen.renderer.xwindow.stop_capture(route_id);
+                        return;
+                    }
+                    route
+                        .window
+                        .screen
+                        .renderer
+                        .xwindow
+                        .on_frame(route_id, width, height);
+                    let key = rio_backend::sugarloaf::route_image_key(
+                        route_id,
+                        crate::xwindow::XWINDOW_IMAGE_KEY,
+                    );
+                    route.window.screen.sugarloaf.image_data.insert(
+                        key,
+                        rio_backend::sugarloaf::GraphicDataEntry::from_graphic_data(
+                            rio_backend::sugarloaf::GraphicData {
+                                id: rio_backend::sugarloaf::GraphicId::new(
+                                    crate::xwindow::XWINDOW_IMAGE_KEY,
+                                ),
+                                width: width as usize,
+                                height: height as usize,
+                                color_type: rio_backend::sugarloaf::ColorType::Rgba,
+                                pixels: Arc::try_unwrap(pixels)
+                                    .unwrap_or_else(|arc| (*arc).clone()),
+                                is_opaque: true,
+                                resize: None,
+                                display_width: None,
+                                display_height: None,
+                                transmit_time: std::time::Instant::now(),
+                            },
+                        ),
+                    );
+                    if let Some(ctx_item) =
+                        route.window.screen.ctx_mut().get_by_route_id(route_id)
+                    {
+                        ctx_item.val.renderable_content.pending_update.set_dirty();
+                    }
+                    route.request_redraw();
+                }
+            }
+            RioEventType::Rio(RioEvent::XWindowEnded { route_id, reason }) => {
+                log::info!("xwindow capture ended route {route_id}: {reason}");
+                if let Some(route) = self.router.routes.get_mut(&window_id) {
+                    route.window.screen.renderer.xwindow.stop_capture(route_id);
+                    route.window.screen.sugarloaf.remove_image(
+                        rio_backend::sugarloaf::route_image_key(
+                            route_id,
+                            crate::xwindow::XWINDOW_IMAGE_KEY,
+                        ),
+                    );
+                    route.window.screen.sugarloaf.clear_image_overlays_for(
+                        crate::xwindow::overlay_panel_key(route_id),
+                    );
+                    if let Some(ctx_item) =
+                        route.window.screen.ctx_mut().get_by_route_id(route_id)
+                    {
+                        ctx_item.val.renderable_content.pending_update.set_dirty();
+                    }
+                    route.request_redraw();
+                }
+            }
             RioEventType::Rio(RioEvent::GlyphProtocolInstalled {
                 route_id,
                 registry,
@@ -1480,6 +1599,7 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                 if route.path != RoutePath::Terminal
                     || route.window.screen.renderer.confirm_quit.is_active()
                     || route.window.screen.renderer.confirm_paste.is_active()
+                    || route.window.screen.renderer.xwindow.is_confirm_active()
                 {
                     #[cfg(target_os = "macos")]
                     if state == ElementState::Pressed
@@ -1864,6 +1984,7 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                 if route.path != RoutePath::Terminal
                     || route.window.screen.renderer.confirm_quit.is_active()
                     || route.window.screen.renderer.confirm_paste.is_active()
+                    || route.window.screen.renderer.xwindow.is_confirm_active()
                 {
                     route.window.winit_window.set_cursor(CursorIcon::Default);
                     return;
@@ -2158,6 +2279,7 @@ impl ApplicationHandler<EventPayload> for Application<'_> {
                 if route.path != RoutePath::Terminal
                     || route.window.screen.renderer.confirm_quit.is_active()
                     || route.window.screen.renderer.confirm_paste.is_active()
+                    || route.window.screen.renderer.xwindow.is_confirm_active()
                 {
                     return;
                 }

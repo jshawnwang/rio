@@ -184,6 +184,8 @@ pub struct Renderer {
     pub assistant: assistant::AssistantOverlay,
     pub confirm_quit: confirm_quit::ConfirmQuit,
     pub confirm_paste: confirm_paste::ConfirmPaste,
+    /// X-window capture state (protocol, confirm, overlays).
+    pub xwindow: crate::xwindow::XWindowState,
     pub scrollbar: scrollbar::Scrollbar,
     #[allow(unused)]
     pub option_as_alt: String,
@@ -276,6 +278,7 @@ impl Renderer {
                 config.paste_protection,
                 config.paste_bracketed_safe,
             ),
+            xwindow: crate::xwindow::XWindowState::default(),
             scrollbar: scrollbar::Scrollbar::new(config.enable_scroll_bar),
             is_game_mode_enabled: config.renderer.strategy.is_game(),
             custom_mouse_cursor: config.effects.custom_mouse_cursor,
@@ -455,6 +458,7 @@ impl Renderer {
             && !self.search.is_active()
             && !self.confirm_quit.is_active()
             && !self.confirm_paste.is_active()
+            && !self.xwindow.is_confirm_active()
     }
 
     #[inline]
@@ -465,6 +469,35 @@ impl Renderer {
         mut search: Option<Option<&mut RegexSearch>>,
     ) -> (Option<crate::context::renderable::WindowUpdate>, bool) {
         let mut any_panel_dirty = false;
+        // X-window capture housekeeping: stop captures whose route
+        // closed (tab/split gone from every grid), and clear the
+        // reserved overlay of captures in background tabs so they
+        // cannot paint over the current tab. Current-tab overlays
+        // are refreshed in the panel loop below.
+        {
+            let current_routes: Vec<usize> = context_manager
+                .current_grid()
+                .contexts()
+                .values()
+                .map(|item| item.val.route_id)
+                .collect();
+            for route_id in self.xwindow.capture_routes() {
+                if context_manager.get_by_route_id(route_id).is_none() {
+                    self.xwindow.stop_capture(route_id);
+                    sugarloaf.remove_image(rio_backend::sugarloaf::route_image_key(
+                        route_id,
+                        crate::xwindow::XWINDOW_IMAGE_KEY,
+                    ));
+                    sugarloaf.clear_image_overlays_for(
+                        crate::xwindow::overlay_panel_key(route_id),
+                    );
+                } else if !current_routes.contains(&route_id) {
+                    sugarloaf.clear_image_overlays_for(
+                        crate::xwindow::overlay_panel_key(route_id),
+                    );
+                }
+            }
+        }
         let grid = context_manager.current_grid_mut();
         let active_route = grid.current().route_id;
         let grid_scaled_margin = grid.get_scaled_margin();
@@ -670,6 +703,31 @@ impl Renderer {
                 sugarloaf.clear_image_overlays_for(context.rich_text_id);
             }
 
+            // X-window capture overlay for this panel, in its
+            // reserved overlay slot so the kitty/atlas rebuild
+            // above cannot wipe it. Replaced every dirty frame;
+            // a non-dirty panel keeps its previous overlay.
+            if self.xwindow.has_capture(route_id) {
+                let layout = context.dimension;
+                let origin_x = (panel_rect[0] + grid_scaled_margin.left).round();
+                let origin_y = (panel_rect[1] + grid_scaled_margin.top).round();
+                let overlay = self.xwindow.overlay_for(
+                    route_id,
+                    origin_x,
+                    origin_y,
+                    layout.cell.cell_width as f32,
+                    layout.cell.cell_height as f32,
+                );
+                let slot = sugarloaf
+                    .image_overlays
+                    .entry(crate::xwindow::overlay_panel_key(route_id))
+                    .or_default();
+                slot.clear();
+                if let Some(overlay) = overlay {
+                    slot.push(overlay);
+                }
+            }
+
             context.renderable_content.has_blinking_enabled =
                 context.renderable_content.blinking_cursor;
 
@@ -838,6 +896,11 @@ impl Renderer {
         );
 
         self.confirm_paste.render(
+            sugarloaf,
+            (window_size.width, window_size.height, scale_factor),
+        );
+
+        self.xwindow.render_confirm(
             sugarloaf,
             (window_size.width, window_size.height, scale_factor),
         );

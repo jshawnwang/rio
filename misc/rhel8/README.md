@@ -27,8 +27,9 @@ No config file is required: this build defaults to the CPU renderer
 (the bundled `config.toml` example just makes that explicit). Only
 set `use-cpu = false` under `[renderer]` if the machine actually has
 a working Vulkan driver and you want the GPU backend. The CPU
-renderer is experimental: solid quads + glyphs only (no image
-overlays, GPU filters, or advanced underline styles).
+renderer is experimental: solid quads, glyphs, and image overlays
+(kitty/sixel/iTerm2), but no GPU filters or advanced underline
+styles.
 
 ## Runtime libraries
 

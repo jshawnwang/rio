@@ -75,6 +75,10 @@ clipboard = ["dep:copypasta", "dep:raw-window-handle"]
 # snapshot never decode images or glyphs, so this stays off by default.
 graphics = ["dep:image_rs", "rio-graphics/image", "rio-graphics/glyph"]
 x11 = ["clipboard", "copypasta/x11"]
+# X-window capture protocol (`APC XW;...`): the frontend capture
+# implementation is compiled in, so `op=query` may ack ok=1 (with
+# DISPLAY set). Off for embedders without capture.
+xwindow-capture = []
 wayland = ["clipboard", "copypasta/wayland"]
 wgpu = ["renderer", "dep:sugarloaf", "sugarloaf/wgpu"]
 

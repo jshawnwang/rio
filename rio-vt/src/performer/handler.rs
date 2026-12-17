@@ -23,6 +23,90 @@ use std::fmt::Write;
 use super::osc;
 use super::parser::{Params, ParamsIter, Parser, Perform};
 
+/// Parse a private X-window capture APC body:
+/// `XW;v=1;op=query|start|rect|stop;xid=N;col=N;row=N;cols=N;rows=N;hidden=0|1`.
+/// Unknown keys are ignored (forward compatibility); a missing or
+/// unknown `op`, a wrong version, or a non-numeric value for a known
+/// numeric key makes the whole request malformed (`None`, dropped).
+/// `start` additionally requires a non-zero `xid` and a non-empty
+/// rect; `rect` requires a non-empty rect unless `hidden=1`.
+pub fn parse_xwindow_request(data: &[u8]) -> Option<crate::event::XWindowRequest> {
+    use crate::event::{XWindowOp, XWindowRequest};
+    let text = std::str::from_utf8(data).ok()?;
+    let mut parts = text.split(';');
+    if parts.next()? != "XW" {
+        return None;
+    }
+    let mut req = XWindowRequest {
+        op: XWindowOp::Query,
+        xid: 0,
+        col: 0,
+        row: 0,
+        cols: 0,
+        rows: 0,
+        hidden: false,
+    };
+    let (mut seen_v, mut seen_op) = (false, false);
+    for part in parts {
+        let (key, value) = part.split_once('=')?;
+        match key {
+            "v" => {
+                if value != "1" {
+                    return None;
+                }
+                seen_v = true;
+            }
+            "op" => {
+                req.op = match value {
+                    "query" => XWindowOp::Query,
+                    "start" => XWindowOp::Start,
+                    "rect" => XWindowOp::Rect,
+                    "stop" => XWindowOp::Stop,
+                    _ => return None,
+                };
+                seen_op = true;
+            }
+            "xid" => req.xid = parse_xid(value)?,
+            "col" => req.col = value.parse().ok()?,
+            "row" => req.row = value.parse().ok()?,
+            "cols" => req.cols = value.parse().ok()?,
+            "rows" => req.rows = value.parse().ok()?,
+            "hidden" => {
+                req.hidden = match value {
+                    "0" => false,
+                    "1" => true,
+                    _ => return None,
+                }
+            }
+            _ => {}
+        }
+    }
+    if !seen_v || !seen_op {
+        return None;
+    }
+    match req.op {
+        XWindowOp::Start if req.xid == 0 || req.cols == 0 || req.rows == 0 => {
+            return None
+        }
+        XWindowOp::Rect if !req.hidden && (req.cols == 0 || req.rows == 0) => {
+            return None
+        }
+        _ => {}
+    }
+    Some(req)
+}
+
+fn parse_xid(value: &str) -> Option<u32> {
+    if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        value.parse().ok()
+    }
+}
+
 fn parse_sgr_color(params: &mut impl Iterator<Item = u16>) -> Option<AnsiColor> {
     match params.next() {
         Some(2) => Some(AnsiColor::Spec(ColorRgb {
@@ -430,6 +514,14 @@ pub trait Handler {
     /// Send a kitty graphics protocol response
     fn kitty_graphics_response(&mut self, _response: String) {}
 
+    /// An X-window capture request (`APC XW;...`). The frontend
+    /// owns capture; the default handler ignores it, so embedders
+    /// without capture support simply never ack and the client
+    /// times out honestly. `Crosswords` answers `op=query`
+    /// synchronously (parser order, ahead of a DA1 fence) and
+    /// forwards only start/rect/stop to the frontend.
+    fn x_window_capture(&mut self, _request: crate::event::XWindowRequest) {}
+
     /// Send a Glyph Protocol response (query reply, register ack, etc.).
     fn glyph_protocol_response(&mut self, _response: String) {}
 
@@ -649,6 +741,19 @@ impl<'a, H: Handler + 'a> Performer<'a, H> {
                 warn!(
                     "[process_apc_buffer] Unknown APC 2 sequence: {}",
                     String::from_utf8_lossy(&data[..data.len().min(20)])
+                );
+            }
+            return;
+        }
+
+        // Private X-window capture protocol: `XW;v=1;op=...`.
+        if data.starts_with(b"XW;") {
+            if let Some(request) = parse_xwindow_request(data) {
+                self.handler.x_window_capture(request);
+            } else {
+                warn!(
+                    "[process_apc_buffer] Malformed XW sequence: {}",
+                    String::from_utf8_lossy(&data[..data.len().min(60)])
                 );
             }
             return;
@@ -2243,6 +2348,61 @@ mod tests {
         fn glyph_protocol_response(&mut self, response: String) {
             self.replies.push(response);
         }
+    }
+
+    #[derive(Default)]
+    struct XWindowHandler {
+        requests: Vec<crate::event::XWindowRequest>,
+    }
+
+    impl Handler for XWindowHandler {
+        fn x_window_capture(&mut self, request: crate::event::XWindowRequest) {
+            self.requests.push(request);
+        }
+    }
+
+    #[test]
+    fn xwindow_apc_dispatches_and_malformed_is_dropped() {
+        use crate::event::XWindowOp;
+        let mut handler = XWindowHandler::default();
+        let mut processor = Processor::default();
+
+        processor.advance(&mut handler, b"\x1b_XW;v=1;op=query\x1b\\");
+        processor.advance(
+            &mut handler,
+            b"\x1b_XW;v=1;op=start;xid=0x2a;col=1;row=2;cols=80;rows=24\x1b\\",
+        );
+        processor.advance(
+            &mut handler,
+            b"\x1b_XW;v=1;op=rect;col=0;row=0;cols=40;rows=10;hidden=1\x1b\\",
+        );
+        processor.advance(&mut handler, b"\x1b_XW;v=1;op=stop\x1b\\");
+        assert_eq!(handler.requests.len(), 4);
+        assert_eq!(handler.requests[0].op, XWindowOp::Query);
+        assert_eq!(handler.requests[1].op, XWindowOp::Start);
+        assert_eq!(handler.requests[1].xid, 42);
+        assert_eq!((handler.requests[1].col, handler.requests[1].row), (1, 2));
+        assert_eq!(
+            (handler.requests[1].cols, handler.requests[1].rows),
+            (80, 24)
+        );
+        assert!(handler.requests[2].hidden);
+        assert_eq!(handler.requests[3].op, XWindowOp::Stop);
+
+        // Malformed: wrong version, unknown op, start without xid,
+        // start with empty rect, non-numeric value, missing op.
+        for bad in [
+            &b"\x1b_XW;v=2;op=query\x1b\\"[..],
+            b"\x1b_XW;v=1;op=peek\x1b\\",
+            b"\x1b_XW;v=1;op=start;cols=10;rows=10\x1b\\",
+            b"\x1b_XW;v=1;op=start;xid=7;cols=0;rows=10\x1b\\",
+            b"\x1b_XW;v=1;op=start;xid=abc;cols=10;rows=10\x1b\\",
+            b"\x1b_XW;v=1;xid=7\x1b\\",
+            b"\x1b_XW;op=query\x1b\\",
+        ] {
+            processor.advance(&mut handler, bad);
+        }
+        assert_eq!(handler.requests.len(), 4);
     }
 
     #[test]
