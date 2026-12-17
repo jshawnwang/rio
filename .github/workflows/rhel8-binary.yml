@@ -78,6 +78,30 @@ jobs:
           rustc --version
           cargo --version
 
+
+      # Dev builds identify themselves: rio --version reports
+      # <base>-pr<merged PR>-MMDDHHMM (Asia/Taipei) instead of the
+      # plain crate version, via RIO_VERSION (see cli.rs). Main only:
+      # PR builds and normal/upstream builds keep the plain version.
+      - name: Stamp dev build version (main only)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          base="$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -1)"
+          subject="$(git log -1 --pretty=%s)"
+          pr="$(printf '%s' "$subject" | sed -n 's/.*(#\([0-9]*\))$/\1/p')"
+          # Asia/Taipei is UTC+8 year-round; avoid depending on tzdata.
+          stamp_date="$(date -u -d '+8 hours' +%m%d%H%M)"
+          if [ -n "$pr" ]; then
+            stamp="$base-pr$pr-$stamp_date"
+          else
+            stamp="$base-dev-$stamp_date"
+          fi
+          echo "RIO_VERSION=$stamp" >> "$GITHUB_ENV"
+          echo "RIO_STAMP_PR=$pr" >> "$GITHUB_ENV"
+          echo "dev stamp: $stamp"
+
       - name: Test cpu-default renderer default
         shell: bash
         run: |
@@ -120,7 +144,12 @@ jobs:
           max_glibcxx="$(objdump -T "$bin" \
             | grep -oE 'GLIBCXX_[0-9]+\.[0-9]+\.[0-9]+' | sort -Vu | tail -1 || true)"
           echo "max GLIBCXX symbol: ${max_glibcxx:-none}"
-          "$bin" --version
+          version_out="$("$bin" --version)"
+          echo "$version_out"
+          if [ -n "${RIO_VERSION:-}" ] && [ "$version_out" != "rioterm $RIO_VERSION" ]; then
+            echo "version stamp mismatch: got '$version_out', want 'rioterm $RIO_VERSION'" >&2
+            exit 1
+          fi
           "$bin" --help >/dev/null
           # The no-GPU binary must not directly link libvulkan; the
           # Vulkan backend dlopens it only when explicitly selected.
@@ -184,6 +213,7 @@ jobs:
           tar -C dist -czf dist/rio-rhel8-x86_64.tar.gz rio-rhel8-x86_64
           (cd dist && sha256sum rio-rhel8-x86_64.tar.gz \
             > rio-rhel8-x86_64.tar.gz.sha256)
+          cp dist/rio-rhel8-x86_64.tar.gz.sha256 dist/SHA256SUMS.txt
           ls -lh dist/
 
       - uses: actions/upload-artifact@v4
@@ -192,6 +222,7 @@ jobs:
           path: |
             dist/rio-rhel8-x86_64.tar.gz
             dist/rio-rhel8-x86_64.tar.gz.sha256
+            dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
 
@@ -207,7 +238,7 @@ jobs:
         run: |
           set -euxo pipefail
           python3 - <<'PYEOF'
-          import json, os, urllib.request, urllib.error
+          import datetime, json, os, urllib.request, urllib.error
 
           repo = os.environ["GITHUB_REPOSITORY"]
           sha = os.environ["GITHUB_SHA"]
@@ -234,15 +265,28 @@ jobs:
               call("DELETE", f"{api}/releases/{rel['id']}")
               call("DELETE", f"{api}/git/refs/tags/dev")
 
+          stamp = os.environ.get("RIO_VERSION", "")
+          pr = os.environ.get("RIO_STAMP_PR", "")
+          taipei = datetime.timezone(datetime.timedelta(hours=8))
+          built = datetime.datetime.now(taipei).strftime("%Y-%m-%d %H:%M %Z")
+          changed = (
+              f"Changed in https://github.com/{repo}/pull/{pr}.\n"
+              if pr else ""
+          )
           body = (
-              "Rolling dev build of the RHEL8 / no-GPU Rio binary "
-              f"(commit {sha}). Not a formal release.\n\n"
+              "Rolling dev build of the RHEL8 / no-GPU Rio binary. "
+              "Not a formal release.\n\n"
+              f"- Version: `rioterm {stamp}`\n"
+              f"- Commit: {sha}\n"
+              f"- Built: {built}\n"
+              f"{changed}\n"
               "```sh\n"
               f"wget https://github.com/{repo}/releases/download/dev/rio-rhel8-x86_64.tar.gz\n"
-              f"wget https://github.com/{repo}/releases/download/dev/rio-rhel8-x86_64.tar.gz.sha256\n"
-              "sha256sum -c rio-rhel8-x86_64.tar.gz.sha256\n"
+              f"wget https://github.com/{repo}/releases/download/dev/SHA256SUMS.txt\n"
+              "sha256sum -c SHA256SUMS.txt\n"
               "tar -xzf rio-rhel8-x86_64.tar.gz\n"
               "install -m 0755 rio-rhel8-x86_64/rio ~/.local/bin/rio\n"
+              "rio --version\n"
               "rio\n```\n\n"
               "CPU renderer by default, no config or libvulkan needed. "
               "See misc/rhel8/README.md in the tarball for runtime libraries."
@@ -256,7 +300,7 @@ jobs:
           }).encode())
           print("release:", rel["html_url"])
           upload = rel["upload_url"].split("{")[0]
-          for name in ("rio-rhel8-x86_64.tar.gz", "rio-rhel8-x86_64.tar.gz.sha256"):
+          for name in ("rio-rhel8-x86_64.tar.gz", "rio-rhel8-x86_64.tar.gz.sha256", "SHA256SUMS.txt"):
               with open(f"dist/{name}", "rb") as f:
                   data = f.read()
               status, asset = call("POST", f"{upload}?name={name}", data,

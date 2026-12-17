@@ -21,6 +21,31 @@
 
 Documentation: [rioterm.com](https://rioterm.com).
 
+## Download (fork build: RHEL 8 / no-GPU)
+
+> This repository is a fork of [raphamorim/rio](https://github.com/raphamorim/rio).
+> The download below is this fork's own build, not an upstream release:
+> a plain binary tarball for RHEL 8 / AlmaLinux 8 / Rocky 8 (glibc 2.28),
+> X11-only, CPU renderer by default, so first run needs no GPU, no
+> libvulkan, and no config file. It is a rolling `dev` prerelease,
+> replaced on every build of `main` — not a formal release.
+
+```sh
+wget https://github.com/jshawnwang/rio/releases/download/dev/rio-rhel8-x86_64.tar.gz
+wget https://github.com/jshawnwang/rio/releases/download/dev/SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+tar -xzf rio-rhel8-x86_64.tar.gz
+mkdir -p ~/.local/bin
+install -m 0755 rio-rhel8-x86_64/rio ~/.local/bin/rio
+rio --version
+rio
+```
+
+`rio --version` identifies the exact dev build, e.g.
+`rioterm 0.6.0-pr17-12180730` (base version, merged PR, build time).
+Runtime libraries and details: [misc/rhel8/README.md](misc/rhel8/README.md).
+For other platforms, use the upstream install options linked above.
+
 ## Supporting the Project
 
 If you use and like Rio, please consider sponsoring it: your support helps to cover the fees required to maintain the project and to validate the time spent working on it!

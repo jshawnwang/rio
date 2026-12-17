@@ -7,7 +7,11 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Parser, Default, Debug)]
-#[clap(author, about, version)]
+#[clap(
+    author,
+    about,
+    version = option_env!("RIO_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+)]
 pub struct Cli {
     /// Options which can be passed via IPC.
     #[clap(flatten)]
