@@ -136,6 +136,30 @@ pub enum TerminalDamage {
     CursorOnly,
 }
 
+/// One operation of the private X-window capture protocol
+/// (`APC XW;v=1;op=...`, see `specs/x-window-capture.md`). The
+/// rectangle is in terminal cells, 0-based, relative to the panel
+/// grid; the frontend converts with its own cell metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XWindowOp {
+    Query,
+    Start,
+    Rect,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XWindowRequest {
+    pub op: XWindowOp,
+    /// X11 window id (`start` only; 0 otherwise).
+    pub xid: u32,
+    pub col: u16,
+    pub row: u16,
+    pub cols: u16,
+    pub rows: u16,
+    pub hidden: bool,
+}
+
 #[derive(Clone)]
 pub enum RioEvent {
     PrepareRender(u64),
@@ -190,6 +214,27 @@ pub enum RioEvent {
         route_id: usize,
         cps: Vec<char>,
         one_cell: bool,
+    },
+    /// An X-window capture request (`APC XW;...`) from `route_id`.
+    /// The frontend owns capture state, the first-capture confirm
+    /// dialog, and the ack reply written back to the same PTY.
+    XWindowCapture {
+        route_id: usize,
+        request: XWindowRequest,
+    },
+    /// One captured frame (RGBA, row-major, `width`x`height`) for
+    /// the capture running on `route_id`, from the capture thread.
+    XWindowFrame {
+        route_id: usize,
+        width: u32,
+        height: u32,
+        pixels: Arc<Vec<u8>>,
+    },
+    /// The capture on `route_id` ended on its own (window destroyed
+    /// or capture error); the frontend clears the overlay.
+    XWindowEnded {
+        route_id: usize,
+        reason: String,
     },
     Paste,
     Copy(String),
@@ -415,6 +460,18 @@ impl Debug for RioEvent {
                     f,
                     "GlyphProtocolGraphemeQuery route {route_id} cps {cps:?} one_cell {one_cell}"
                 )
+            }
+            RioEvent::XWindowCapture { route_id, request } => {
+                write!(f, "XWindowCapture route {route_id} {request:?}")
+            }
+            RioEvent::XWindowFrame {
+                route_id,
+                width,
+                height,
+                ..
+            } => write!(f, "XWindowFrame route {route_id} {width}x{height}"),
+            RioEvent::XWindowEnded { route_id, reason } => {
+                write!(f, "XWindowEnded route {route_id} {reason}")
             }
             RioEvent::Scroll(scroll) => write!(f, "Scroll {scroll:?}"),
             RioEvent::Bell(route_id) => write!(f, "Bell route {route_id}"),
