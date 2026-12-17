@@ -1496,6 +1496,9 @@ impl Screen<'_> {
                             self.mark_dirty();
                         }
                     }
+                    Act::Screenshot => {
+                        self.request_screenshot();
+                    }
                     Act::Minimize => {
                         self.context_manager.minimize();
                     }
@@ -3788,6 +3791,36 @@ impl Screen<'_> {
             &self.context_manager.current().dimension,
         );
         self.sugarloaf.render();
+        self.save_pending_snapshot();
+    }
+
+    /// `Screenshot` action: queue a whole-window capture on the
+    /// next frame. CPU renderer only — on GPU backends log an
+    /// honest message instead of writing a blank/fake file.
+    /// `mark_dirty` makes the next render present even if nothing
+    /// else changed; sugarloaf bypasses its frame-hash skip for
+    /// the capture frame.
+    fn request_screenshot(&mut self) {
+        if self.sugarloaf.request_snapshot() {
+            self.mark_dirty();
+        } else {
+            log::warn!("snapshot needs CPU renderer; not saved");
+        }
+    }
+
+    /// After a present, save a captured snapshot (if any) as PNG
+    /// under `~/Pictures` and log the path.
+    fn save_pending_snapshot(&mut self) {
+        if let Some(snapshot) = self.sugarloaf.take_snapshot() {
+            match crate::snapshot::save_snapshot(&snapshot) {
+                Ok(path) => {
+                    log::info!("window snapshot saved to {}", path.display());
+                }
+                Err(e) => {
+                    log::error!("window snapshot failed: {e}");
+                }
+            }
+        }
     }
 
     pub fn execute_palette_action(
@@ -3887,6 +3920,9 @@ impl Screen<'_> {
             PaletteAction::ClearHistory => {
                 let mut terminal = self.context_manager.current_mut().terminal.lock();
                 terminal.clear_saved_history();
+            }
+            PaletteAction::Screenshot => {
+                self.request_screenshot();
             }
             PaletteAction::ListFonts => {
                 // Handled in the router: switches the palette into fonts
@@ -4713,6 +4749,7 @@ impl Screen<'_> {
                     self.mark_dirty();
                     self.context_manager.request_render();
                 }
+                self.save_pending_snapshot();
             } else {
                 // Nothing to draw this frame, but `Renderer::run`
                 // (plus overlays, borders, scrollbars, …) already
