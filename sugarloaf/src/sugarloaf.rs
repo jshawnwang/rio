@@ -47,6 +47,10 @@ pub struct Sugarloaf<'a> {
     /// Persistent state for the CPU rasterizer (glyph cache + frame hash).
     /// Unused on GPU backends.
     cpu_cache: crate::renderer::cpu::CpuCache,
+    /// Pending whole-window snapshot (CPU renderer only): set by
+    /// `request_snapshot`, consumed by the next CPU frame, collected
+    /// with `take_snapshot`.
+    snapshot: crate::renderer::cpu::SnapshotCapture,
     /// Memo of `(char, attrs) -> ResolvedGlyph`. Owned here (next to
     /// the FontLibrary it caches) so frontends never have to track
     /// their own font cache. Each entry carries both terminal-cell
@@ -89,6 +93,20 @@ impl Debug for SugarloafWithErrors<'_> {
 pub struct SugarloafWindowSize {
     pub width: f32,
     pub height: f32,
+}
+
+/// A captured whole-window frame from the CPU renderer: everything
+/// Rio drew for that frame (terminal cells, image overlays, UI
+/// overlays), copied from the softbuffer before present.
+///
+/// `pixels` is row-major, `width * height` entries, each packed
+/// `0x00RRGGBB` (the top byte is not meaningful alpha — on Linux the
+/// buffer is opaque-packed, so window opacity does not survive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowSnapshot {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u32>,
 }
 
 pub struct SugarloafWindow {
@@ -259,6 +277,7 @@ impl Sugarloaf<'_> {
             warned_filters_opacity: false,
             image_data: rustc_hash::FxHashMap::default(),
             cpu_cache: crate::renderer::cpu::CpuCache::new(),
+            snapshot: crate::renderer::cpu::SnapshotCapture::default(),
             font_cache,
             text,
             image_overlays: rustc_hash::FxHashMap::default(),
@@ -906,6 +925,28 @@ impl Sugarloaf<'_> {
         std::mem::take(&mut self.renderer.frame_dropped)
     }
 
+    /// Ask for a whole-window snapshot of the next rendered frame.
+    ///
+    /// CPU renderer only: returns `false` on GPU backends
+    /// (Vulkan/Metal/wgpu), where no snapshot is queued and the
+    /// caller should tell the user instead of expecting a file.
+    /// On success the next CPU frame repaints even if nothing
+    /// changed (the frame-hash skip is bypassed), captures the
+    /// buffer before present, and the result is collected with
+    /// `take_snapshot` after that render.
+    pub fn request_snapshot(&mut self) -> bool {
+        if !matches!(self.ctx.inner, crate::context::ContextType::Cpu(_)) {
+            return false;
+        }
+        self.snapshot.requested = true;
+        true
+    }
+
+    /// Collect a snapshot captured by the last CPU frame, if any.
+    pub fn take_snapshot(&mut self) -> Option<WindowSnapshot> {
+        self.snapshot.image.take()
+    }
+
     pub fn render(&mut self) {
         self.render_with_grids(&mut []);
     }
@@ -974,6 +1015,7 @@ impl Sugarloaf<'_> {
                 overlays: &self.image_overlays,
                 data: &self.image_data,
             },
+            &mut self.snapshot,
         );
 
         self.reset();

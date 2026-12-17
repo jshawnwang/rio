@@ -50,7 +50,7 @@ pub use crate::sugarloaf::{
         SugarCursor,
     },
     Color, Colorspace, Sugarloaf, SugarloafBackend, SugarloafErrors, SugarloafRenderer,
-    SugarloafWindow, SugarloafWindowSize, SugarloafWithErrors,
+    SugarloafWindow, SugarloafWindowSize, SugarloafWithErrors, WindowSnapshot,
 };
 // `Filter` is the librashader CRT/scanline-filter wrapper — wgpu-only.
 #[cfg(feature = "wgpu")]
