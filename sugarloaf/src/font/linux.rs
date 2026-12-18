@@ -40,7 +40,15 @@ fn fc_config() -> *mut fc::FcConfig {
         .0
 }
 
-/// Find a font file installed on the system that contains `ch`.
+/// How many covering candidates [`discover_fallback`] hands back.
+/// The caller walks them in order until one loads and actually
+/// contains the codepoint, so this only needs to cover the realistic
+/// failure modes (a broken file, a face whose real charmap disagrees
+/// with fontconfig's metadata) without turning a miss into a scan of
+/// every installed font.
+pub const MAX_FALLBACK_CANDIDATES: usize = 8;
+
+/// Find font files installed on the system that contain `ch`.
 ///
 /// `primary_family` is passed as a hint so fontconfig prefers fonts
 /// matching the user's chosen family (Noto Sans CJK over Source Han Sans
@@ -50,20 +58,26 @@ fn fc_config() -> *mut fc::FcConfig {
 /// best-effort; many fallback families ship only Regular and
 /// fontconfig will downgrade gracefully.
 ///
-/// Returns `(path, face_index)` for the highest-ranked match that
-/// actually contains the codepoint, or `None` when fontconfig has
-/// no candidate (e.g. truly missing script support — emoji-only system
-/// asked for U+0041 with the emoji font masking everything else).
+/// Returns `(path, face_index)` candidates, highest-ranked first,
+/// whose fontconfig charset contains the codepoint. Empty when
+/// fontconfig has no covering candidate (e.g. truly missing script
+/// support — emoji-only system asked for U+0041 with the emoji font
+/// masking everything else).
+///
+/// A list, not a single answer: the top candidate can still fail to
+/// load or turn out not to contain the codepoint in its real
+/// charmap, and giving up there renders tofu even though a later
+/// candidate would have worked. The caller tries each in order.
 pub fn discover_fallback(
     primary_family: &str,
     ch: char,
     want_mono: bool,
     want_bold: bool,
     want_italic: bool,
-) -> Option<(PathBuf, u32)> {
+) -> Vec<(PathBuf, u32)> {
     let cfg = fc_config();
     if cfg.is_null() {
-        return None;
+        return Vec::new();
     }
 
     unsafe {
@@ -72,17 +86,17 @@ pub fn discover_fallback(
         // ahead of those that don't.
         let charset = fc::FcCharSetCreate();
         if charset.is_null() {
-            return None;
+            return Vec::new();
         }
         if fc::FcCharSetAddChar(charset, ch as fc::FcChar32) == 0 {
             fc::FcCharSetDestroy(charset);
-            return None;
+            return Vec::new();
         }
 
         let pattern = fc::FcPatternCreate();
         if pattern.is_null() {
             fc::FcCharSetDestroy(charset);
-            return None;
+            return Vec::new();
         }
 
         // Family hint — fontconfig prefers fonts whose family name
@@ -131,12 +145,12 @@ pub fn discover_fallback(
         fc::FcConfigSubstitute(cfg, pattern, fc::FcMatchPattern);
         fc::FcDefaultSubstitute(pattern);
 
-        // FcFontSort returns a sorted FontSet; the first entry whose
-        // charset actually contains `ch` is our answer. We re-check
-        // the codepoint per-candidate because `FC_CHARSET` in the
-        // pattern is a *preference*, not a hard filter — fontconfig
-        // may rank a non-covering font ahead of a covering one if
-        // family/style match strongly enough.
+        // FcFontSort returns a sorted FontSet; entries whose charset
+        // actually contains `ch`, in rank order, are our candidates.
+        // We re-check the codepoint per-candidate because `FC_CHARSET`
+        // in the pattern is a *preference*, not a hard filter —
+        // fontconfig may rank a non-covering font ahead of a covering
+        // one if family/style match strongly enough.
         let mut result: fc::FcResult = 0;
         let font_set = fc::FcFontSort(
             cfg,
@@ -148,19 +162,26 @@ pub fn discover_fallback(
 
         let answer = if !font_set.is_null() && result == fc::FcResultMatch {
             let set = &*font_set;
-            let mut found = None;
+            let mut found: Vec<(PathBuf, u32)> = Vec::new();
             for i in 0..set.nfont as isize {
+                if found.len() >= MAX_FALLBACK_CANDIDATES {
+                    break;
+                }
                 let candidate = *set.fonts.offset(i);
                 if pattern_has_char(candidate, ch) {
                     if let Some(pair) = pattern_path_and_index(candidate) {
-                        found = Some(pair);
-                        break;
+                        // The same face can surface more than once
+                        // (aliases, duplicate config entries); trying
+                        // it twice after a load failure helps nobody.
+                        if !found.contains(&pair) {
+                            found.push(pair);
+                        }
                     }
                 }
             }
             found
         } else {
-            None
+            Vec::new()
         };
 
         if !font_set.is_null() {
