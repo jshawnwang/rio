@@ -368,7 +368,13 @@ impl FontLibrary {
         ch: char,
         fragment_style: &SpanStyle,
     ) -> Option<(usize, bool)> {
-        let primary_family = self.primary_family_name()?;
+        let Some(primary_family) = self.primary_family_name() else {
+            log::warn!(
+                "system cascade cannot search for U+{:04X}: no primary font registered",
+                ch as u32
+            );
+            return None;
+        };
         let want_bold = fragment_style.font_attrs.weight() == swash::Weight::BOLD;
         let want_italic = fragment_style.font_attrs.style() == swash::Style::Italic;
         // Terminal — always bias toward monospace for consistent cell
@@ -376,55 +382,204 @@ impl FontLibrary {
         let want_mono = true;
 
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
-        let discovered = crate::font::linux::discover_fallback(
+        let candidates = crate::font::linux::discover_fallback(
             &primary_family,
             ch,
             want_mono,
             want_bold,
             want_italic,
-        )?;
+        );
 
         #[cfg(target_os = "windows")]
-        let discovered = crate::font::windows::discover_fallback(
+        let candidates = crate::font::windows::discover_fallback(
             &primary_family,
             ch,
             want_mono,
             want_bold,
             want_italic,
-        )?;
-
-        let (path, face_index) = discovered;
-        let font_data = FontData::from_discovered_path(path, face_index).ok()?;
-        let ps_name = font_data.postscript_name()?.to_string();
-
-        if let Some(found) = self.dedupe_existing(&ps_name) {
-            return Some(found);
-        }
-
-        let mut lib = self.inner.write();
-        if let Some(existing) = lib.font_id_for_postscript_name(&ps_name) {
-            let is_emoji = lib
-                .try_get(&existing)
-                .map(|fd| fd.is_emoji)
-                .unwrap_or(false);
-            return Some((existing, is_emoji));
-        }
-        let is_emoji = font_data.is_emoji;
-        let new_id = lib.inner.len();
-        lib.insert(font_data);
-        log::debug!(
-            "system cascade discovered {} for U+{:04X}, registered as font_id {}",
-            ps_name,
-            ch as u32,
-            new_id
         );
-        Some((new_id, is_emoji))
+
+        self.register_first_covering(candidates, ch)
+    }
+
+    /// Walk cascade candidates in rank order until one loads, its
+    /// real charmap contains `ch`, and it can be registered (or an
+    /// already-registered font with its PostScript name covers `ch`).
+    ///
+    /// Every rejected candidate is warn-logged with its path, face
+    /// index and reason: discovery metadata (fontconfig's charset)
+    /// can disagree with the file on disk, and silently giving up on
+    /// the first candidate renders tofu even when a later candidate
+    /// would have worked — with nothing in the log to explain why.
+    /// Only when every candidate fails does this return `None`, so
+    /// the caller's `no_installed_font` record is then accurate.
+    #[cfg(any(
+        all(unix, not(target_os = "macos"), not(target_os = "android")),
+        target_os = "windows"
+    ))]
+    fn register_first_covering(
+        &self,
+        candidates: Vec<(PathBuf, u32)>,
+        ch: char,
+    ) -> Option<(usize, bool)> {
+        let total = candidates.len();
+        // A verified covering candidate whose PostScript name is
+        // already registered to a font that does *not* cover `ch`.
+        // Keep walking for a candidate that registers cleanly, but
+        // remember this one: if the walk runs out, registering it
+        // still beats tofu.
+        let mut deferred: Option<(FontData, String)> = None;
+
+        for (path, face_index) in candidates {
+            let font_data = match FontData::from_discovered_path(path.clone(), face_index)
+            {
+                Ok(font_data) => font_data,
+                Err(err) => {
+                    log::warn!(
+                            "system cascade candidate {} face {} for U+{:04X} failed to load: {}; trying next candidate",
+                            path.display(),
+                            face_index,
+                            ch as u32,
+                            err
+                        );
+                    continue;
+                }
+            };
+            // Trust the loaded face, not discovery metadata: the
+            // charmap is what shaping will actually consult.
+            if !font_data.contains_char(ch) {
+                log::warn!(
+                    "system cascade candidate {} face {} for U+{:04X} loaded but its charmap has no glyph for the codepoint; trying next candidate",
+                    path.display(),
+                    face_index,
+                    ch as u32
+                );
+                continue;
+            }
+            let Some(ps_name) = font_data.postscript_name().map(str::to_string) else {
+                log::warn!(
+                    "system cascade candidate {} face {} for U+{:04X} has no PostScript name; trying next candidate",
+                    path.display(),
+                    face_index,
+                    ch as u32
+                );
+                continue;
+            };
+
+            if let Some(existing) = self.font_id_for_postscript_name(&ps_name) {
+                if self.registered_font_contains(existing, ch) {
+                    return Some((existing, self.registered_is_emoji(existing)));
+                }
+                log::warn!(
+                    "system cascade candidate {} face {} for U+{:04X} dedupes to already-registered {} (font_id {}), which does not contain the codepoint; trying next candidate",
+                    path.display(),
+                    face_index,
+                    ch as u32,
+                    ps_name,
+                    existing
+                );
+                if deferred.is_none() {
+                    deferred = Some((font_data, ps_name));
+                }
+                continue;
+            }
+
+            let mut lib = self.inner.write();
+            // Re-check under the write lock: a concurrent resolver
+            // may have registered this face while we loaded it.
+            if let Some(existing) = lib.font_id_for_postscript_name(&ps_name) {
+                if lib.font_contains_char(existing, ch) {
+                    let is_emoji = lib
+                        .try_get(&existing)
+                        .map(|fd| fd.is_emoji)
+                        .unwrap_or(false);
+                    return Some((existing, is_emoji));
+                }
+                log::warn!(
+                    "system cascade candidate {} face {} for U+{:04X} dedupes to already-registered {} (font_id {}), which does not contain the codepoint; trying next candidate",
+                    path.display(),
+                    face_index,
+                    ch as u32,
+                    ps_name,
+                    existing
+                );
+                drop(lib);
+                if deferred.is_none() {
+                    deferred = Some((font_data, ps_name));
+                }
+                continue;
+            }
+            let is_emoji = font_data.is_emoji;
+            let new_id = lib.inner.len();
+            lib.insert(font_data);
+            log::debug!(
+                "system cascade discovered {} for U+{:04X}, registered as font_id {}",
+                ps_name,
+                ch as u32,
+                new_id
+            );
+            return Some((new_id, is_emoji));
+        }
+
+        if let Some((font_data, ps_name)) = deferred {
+            let mut lib = self.inner.write();
+            if let Some(existing) = lib.font_id_for_postscript_name(&ps_name) {
+                if lib.font_contains_char(existing, ch) {
+                    let is_emoji = lib
+                        .try_get(&existing)
+                        .map(|fd| fd.is_emoji)
+                        .unwrap_or(false);
+                    return Some((existing, is_emoji));
+                }
+            }
+            let is_emoji = font_data.is_emoji;
+            let new_id = lib.inner.len();
+            lib.insert(font_data);
+            log::debug!(
+                "system cascade discovered {} for U+{:04X}, registered as font_id {} (PostScript name already registered to a font without the codepoint)",
+                ps_name,
+                ch as u32,
+                new_id
+            );
+            return Some((new_id, is_emoji));
+        }
+
+        log::warn!(
+            "system cascade found no usable font for U+{:04X} ({} candidate(s) tried)",
+            ch as u32,
+            total
+        );
+        None
+    }
+
+    /// Whether the already-registered font `font_id` carries a glyph
+    /// for `ch`, per its real charmap.
+    #[cfg(any(
+        all(unix, not(target_os = "macos"), not(target_os = "android")),
+        target_os = "windows"
+    ))]
+    fn registered_font_contains(&self, font_id: usize, ch: char) -> bool {
+        self.inner.read().font_contains_char(font_id, ch)
+    }
+
+    #[cfg(any(
+        all(unix, not(target_os = "macos"), not(target_os = "android")),
+        target_os = "windows"
+    ))]
+    fn registered_is_emoji(&self, font_id: usize) -> bool {
+        self.inner
+            .read()
+            .try_get(&font_id)
+            .map(|fd| fd.is_emoji)
+            .unwrap_or(false)
     }
 
     /// Read-lock-only check whether a font with this PostScript name
     /// is already registered (e.g. by a concurrent cascade resolver).
     /// Lets the slow path skip the upgrade-to-write-lock when there's
-    /// nothing to register.
+    /// nothing to register. macOS only: the Linux/Windows walk checks
+    /// coverage of the dedupe hit itself, inline.
+    #[cfg(target_os = "macos")]
     fn dedupe_existing(&self, ps_name: &str) -> Option<(usize, bool)> {
         let lib = self.inner.read();
         let existing = lib.font_id_for_postscript_name(ps_name)?;
@@ -809,6 +964,33 @@ impl FontLibraryData {
         }
 
         None
+    }
+
+    /// Whether the registered font `font_id` carries a glyph for
+    /// `ch`, per its real charmap. Used by the cascade walk to check
+    /// a PostScript-name dedupe hit before returning it: a registered
+    /// font sharing the name but lacking the codepoint must not stop
+    /// the search.
+    pub fn font_contains_char(&self, font_id: usize, ch: char) -> bool {
+        if let Some(font) = self.try_get(&font_id) {
+            if font.contains_char(ch) {
+                return true;
+            }
+            // Path-only entries have no in-memory data for
+            // `contains_char`; load through `get_data` and ask the
+            // charmap directly.
+            if font.data.is_none() {
+                if let Some((shared_data, offset, key)) = self.get_data(&font_id) {
+                    let font_ref = FontRef {
+                        data: shared_data.as_ref(),
+                        offset,
+                        key,
+                    };
+                    return font_ref.charmap().map(ch) != 0;
+                }
+            }
+        }
+        false
     }
 
     #[inline]
@@ -1260,6 +1442,21 @@ impl FontData {
     /// the cross-platform cascade resolver.
     pub fn postscript_name(&self) -> Option<&str> {
         self.postscript_name.as_deref()
+    }
+
+    /// Whether this face's real charmap carries a glyph for `ch`.
+    /// `false` when the face has no in-memory data to consult (the
+    /// macOS handle-only path, which asks CoreText instead).
+    pub fn contains_char(&self, ch: char) -> bool {
+        let Some(data) = self.data.as_ref() else {
+            return false;
+        };
+        let font_ref = FontRef {
+            data: data.as_ref(),
+            offset: self.offset,
+            key: self.key,
+        };
+        font_ref.charmap().map(ch) != 0
     }
 
     /// Get font offset
@@ -3206,6 +3403,121 @@ mod postscript_resolver_tests {
         assert!(!lib.covers_codepoint(0x10_0000));
         assert!(lib.covers_codepoint(0x6C34));
         assert!(lib.covers_codepoint('a' as u32));
+    }
+}
+
+/// Linux twin of the macOS cascade tests above: fontconfig discovery
+/// plus the candidate walk. Both tests skip (with a note) when the
+/// machine has no installed font covering the probe codepoint, so
+/// minimal CI images without CJK fonts stay green.
+#[cfg(all(test, unix, not(target_os = "macos"), not(target_os = "android")))]
+mod linux_cascade_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn library_with_primary_only() -> FontLibrary {
+        let mut data = FontLibraryData::default();
+        data.insert(FontData::from_static_slice(FONT_CASCADIA_CODE_NF).expect("load"));
+        FontLibrary {
+            inner: Arc::new(parking_lot::RwLock::new(data)),
+        }
+    }
+
+    /// Covering candidates fontconfig offers for `ch` under the same
+    /// hints `cascade_discover` uses, or `None` to skip the test.
+    fn covering_candidates(lib: &FontLibrary, ch: char) -> Option<Vec<(PathBuf, u32)>> {
+        let primary_family = lib.primary_family_name()?;
+        let candidates = crate::font::linux::discover_fallback(
+            &primary_family,
+            ch,
+            true,
+            false,
+            false,
+        );
+        if candidates.is_empty() {
+            eprintln!(
+                "skipping: no installed font covers U+{:04X} on this machine",
+                ch as u32
+            );
+            return None;
+        }
+        Some(candidates)
+    }
+
+    #[test]
+    fn linux_cascade_discovers_cjk_font() {
+        let lib = library_with_primary_only();
+        // U+6C34 ('水') — not in CascadiaMono, so discovery has to fire.
+        let ch = '\u{6C34}';
+        if covering_candidates(&lib, ch).is_none() {
+            return;
+        }
+        let starting_len = lib.inner.read().inner.len();
+        let (font_id, _is_emoji) = lib.resolve_font_for_char(ch, &SpanStyle::default());
+        assert_ne!(
+            font_id, 0,
+            "cascade should register a CJK font distinct from primary"
+        );
+        assert!(
+            lib.registered_font_contains(font_id, ch),
+            "registered cascade font must actually contain U+{:04X}",
+            ch as u32
+        );
+        assert_eq!(lib.inner.read().inner.len(), starting_len + 1);
+    }
+
+    #[test]
+    fn candidate_walk_falls_through_bad_candidates() {
+        let lib = library_with_primary_only();
+        let ch = '\u{6C34}';
+        let Some(good) = covering_candidates(&lib, ch) else {
+            return;
+        };
+        // A loadable font without the codepoint: the bundled primary
+        // itself, addressed by path so it goes through the same
+        // from_discovered_path load as a real candidate.
+        let no_glyph = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/font/resources/CascadiaCode/CascadiaCodeNF.ttf");
+        assert!(no_glyph.exists(), "bundled test font must exist");
+
+        let mut candidates = vec![
+            // Unloadable: file does not exist.
+            (PathBuf::from("/nonexistent/rio-cascade-test-font.ttf"), 0),
+            // Loads, but its charmap has no glyph for `ch`.
+            (no_glyph, 0),
+        ];
+        candidates.extend(good);
+
+        let (font_id, _is_emoji) = lib
+            .register_first_covering(candidates, ch)
+            .expect("walk must fall through bad candidates to a covering font");
+        assert_ne!(font_id, 0);
+        assert!(
+            lib.registered_font_contains(font_id, ch),
+            "walk must land on a font containing U+{:04X}",
+            ch as u32
+        );
+    }
+
+    #[test]
+    fn candidate_walk_all_bad_returns_none() {
+        let lib = library_with_primary_only();
+        let ch = '\u{6C34}';
+        let no_glyph = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/font/resources/CascadiaCode/CascadiaCodeNF.ttf");
+        let candidates = vec![
+            (PathBuf::from("/nonexistent/rio-cascade-test-font.ttf"), 0),
+            (no_glyph, 0),
+        ];
+        assert!(
+            lib.register_first_covering(candidates, ch).is_none(),
+            "no usable candidate must report a miss, not a wrong font"
+        );
+        assert_eq!(
+            lib.inner.read().inner.len(),
+            1,
+            "a miss must not register anything"
+        );
     }
 }
 

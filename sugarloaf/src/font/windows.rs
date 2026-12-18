@@ -64,13 +64,18 @@ pub fn discover_fallback(
     _want_mono: bool,
     _want_bold: bool,
     _want_italic: bool,
-) -> Option<(PathBuf, u32)> {
+) -> Vec<(PathBuf, u32)> {
+    // One candidate, matching the pre-list behaviour: this walk
+    // already verified the face's real CMAP contains `ch`, so the
+    // load-failure modes the Linux candidate list guards against
+    // (fontconfig metadata disagreeing with the file) don't apply
+    // the same way here. The shared caller walks the list either way.
     for (path, face_index) in system_font_index() {
         if face_contains_char(path, *face_index, ch) {
-            return Some((path.clone(), *face_index));
+            return vec![(path.clone(), *face_index)];
         }
     }
-    None
+    Vec::new()
 }
 
 /// `true` if the font at `(path, face_index)` declares a glyph for
