@@ -86,10 +86,15 @@ jobs:
       - name: Stamp dev build version (main only)
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: bash
+        env:
+          # Squash-merge subject, e.g. "... (refs #16) (#18)".
+          # From the event, not git: git in this container refuses
+          # the checkout (dubious ownership, exit 128).
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -euxo pipefail
           base="$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -1)"
-          subject="$(git log -1 --pretty=%s)"
+          subject="${HEAD_COMMIT_MESSAGE%%$'\n'*}"
           pr="$(printf '%s' "$subject" | sed -n 's/.*(#\([0-9]*\))$/\1/p')"
           # Asia/Taipei is UTC+8 year-round; avoid depending on tzdata.
           stamp_date="$(date -u -d '+8 hours' +%m%d%H%M)"
