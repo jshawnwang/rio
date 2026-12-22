@@ -6,6 +6,9 @@ UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/raphamorim/rio.git}"
 UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-main}"
 REPORT="${1:-upstream-sync-report.md}"
 export GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true
+# Rebase needs a committer identity; runners have none by default.
+git config user.name >/dev/null 2>&1 || git config user.name "github-actions[bot]"
+git config user.email >/dev/null 2>&1 || git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
 git remote remove upstream 2>/dev/null || true
 git remote add upstream "$UPSTREAM_URL" || exit 1
