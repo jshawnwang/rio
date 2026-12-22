@@ -107,7 +107,10 @@ jobs:
           } > issue-body.md
           NUM=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title --jq "[.[] | select(.title==\"$ISSUE_TITLE\")][0].number // empty")
           if [ -z "$NUM" ]; then
-            gh issue create --title "$ISSUE_TITLE" --body-file issue-body.md
+            # GraphQL createIssue can be refused for the Actions token
+            # on this fork despite issues:write; REST is the fallback.
+            gh issue create --title "$ISSUE_TITLE" --body-file issue-body.md || \
+              gh api "repos/${GITHUB_REPOSITORY}/issues" -f title="$ISSUE_TITLE" -F body=@issue-body.md --jq .html_url
           else
             gh issue comment "$NUM" --body-file issue-body.md
           fi
@@ -117,3 +120,4 @@ jobs:
           PR=$(gh pr list --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number // empty')
           if [ -n "$PR" ]; then gh pr close "$PR" --comment "Upstream tip already in main; sync PR moot." --delete-branch; fi
           echo "No drift."
+
