@@ -31,7 +31,6 @@ env:
   SYNC_BRANCH: bot/upstream-sync
   PR_TITLE: "chore: sync fork patches onto upstream main"
   ISSUE_TITLE: "upstream sync drift"
-  GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
 
 jobs:
   sync:
@@ -72,6 +71,8 @@ jobs:
           cargo test --features wgpu
       - name: Publish sync PR and auto-merge (merge commit, never squash)
         if: steps.sync.outputs.rc == '2' && steps.test.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -96,6 +97,8 @@ jobs:
           gh pr merge "$PR" --merge --delete-branch
       - name: Drift issue (conflict, broken, test or merge failure)
         if: steps.sync.outputs.rc == '3' || (steps.sync.outputs.rc == '2' && (steps.test.outcome == 'failure' || failure()))
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
         run: |
           {
             echo "Daily upstream sync could not auto-merge. Human rebase/fix needed; sync PR (if any) was not merged."
@@ -116,8 +119,9 @@ jobs:
           fi
       - name: No drift, close moot sync PR
         if: steps.sync.outputs.rc == '0'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
         run: |
           PR=$(gh pr list --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number // empty')
           if [ -n "$PR" ]; then gh pr close "$PR" --comment "Upstream tip already in main; sync PR moot." --delete-branch; fi
           echo "No drift."
-
