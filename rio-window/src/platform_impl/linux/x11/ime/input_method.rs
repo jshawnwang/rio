@@ -380,7 +380,11 @@ impl PotentialInputMethods {
             let im = input_method.open_im(xconn);
             if let Some(im) = im {
                 if let Some(warning) = warning {
+                    // Logging is off by default, so also print to stderr:
+                    // a user who launches Rio from a terminal should see
+                    // why IME input does nothing without opting into logs.
                     log::warn!("{warning}");
+                    eprintln!("{warning}");
                 }
                 return Fallback(im);
             }
