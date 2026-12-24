@@ -44,6 +44,7 @@ rio
 `rio --version` identifies the exact dev build, e.g.
 `rioterm 0.6.0-pr17-12180730` (base version, merged PR, build time).
 Runtime libraries and details: [misc/rhel8/README.md](misc/rhel8/README.md).
+
 Windows (x86_64, MSVC, wgpu): a portable zip — no installer. `rio.exe` ships with the bundled ConPTY pair beside it; keep `conpty.dll` and the `x64`/`arm64` `OpenConsole.exe` hosts next to `rio.exe`. Details: [misc/windows/conhost/README.md](misc/windows/conhost/README.md).
 
 ```powershell
