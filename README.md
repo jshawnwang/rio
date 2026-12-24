@@ -46,6 +46,31 @@ rio
 Runtime libraries and details: [misc/rhel8/README.md](misc/rhel8/README.md).
 For other platforms, use the upstream install options linked above.
 
+## Linux IME (X11): ibus / fcitx
+
+On Linux X11, Rio reaches ibus/fcitx through the XIM bridge, so the input
+method is selected by the `XMODIFIERS` environment variable — Rio has no IME
+setting of its own, and `GTK_IM_MODULE` does not affect Rio (it is not a GTK
+app). If `XMODIFIERS` is unset or wrong, Rio falls back to compose sequences
+only and CJK input silently does nothing, so check the setup:
+
+```sh
+# 1. The IME daemon must run its XIM server (ibus example):
+ibus-daemon -drx
+xprop -root XIM_SERVERS   # should list @server=ibus
+
+# 2. Point XMODIFIERS at it BEFORE starting Rio; restart Rio after changing it:
+export XMODIFIERS=@im=ibus
+rio
+```
+
+For fcitx, use `export XMODIFIERS=@im=fcitx` instead. The trigger key
+(e.g. Ctrl+Space) and the engine (e.g. Chewing, Pinyin) are configured in
+the IME's own setup (`ibus-setup` / fcitx config), not in Rio. When Rio
+falls back while an XIM server is available, it prints a warning naming
+this fix to stderr, so launching Rio from a terminal shows why IME input
+does nothing.
+
 ## Supporting the Project
 
 If you use and like Rio, please consider sponsoring it: your support helps to cover the fees required to maintain the project and to validate the time spent working on it!

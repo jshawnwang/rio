@@ -289,14 +289,14 @@ pub(crate) struct PotentialInputMethods {
     // need to know.
     xmodifiers: Option<PotentialInputMethod>,
     // We have some standard options at our disposal that should ostensibly always work. For users
-    // who only need compose sequences, this ensures that the program launches without a hitch
-    // For users who need more sophisticated IME features, this is more or less a silent failure.
-    // Logging features should be added in the future to allow both audiences to be effectively
-    // served.
+    // who only need compose sequences, this ensures that the program launches without a hitch.
+    // For users who need more sophisticated IME features, falling back would be a silent
+    // failure, so `open_im` logs a warning when a real XIM server is available or
+    // `XMODIFIERS` was set but could not be opened (see `fallback_warning`).
     fallbacks: [PotentialInputMethod; 2],
     // For diagnostic purposes, we include the list of XIM servers that the server reports as
     // being available.
-    _xim_servers: Result<Vec<String>, GetXimServersError>,
+    xim_servers: Result<Vec<String>, GetXimServersError>,
 }
 
 impl PotentialInputMethods {
@@ -327,7 +327,7 @@ impl PotentialInputMethods {
             // that the fcitx input method could only be successfully opened using "@im=ibus".
             // Presumably due to this quirk, it's actually possible to alternate between ibus and
             // fcitx in a running application.
-            _xim_servers: unsafe { get_xim_servers(xconn) },
+            xim_servers: unsafe { get_xim_servers(xconn) },
         }
     }
 
@@ -352,6 +352,11 @@ impl PotentialInputMethods {
 
         self.reset();
 
+        // Refresh the server list: the daemon may have started (or stopped)
+        // since this struct was created, and the warning below should name
+        // what is actually available now.
+        self.xim_servers = unsafe { get_xim_servers(xconn) };
+
         if let Some(ref mut input_method) = self.xmodifiers {
             let im = input_method.open_im(xconn);
             if let Some(im) = im {
@@ -361,13 +366,123 @@ impl PotentialInputMethods {
             }
         }
 
+        // Reaching the fallbacks means `XMODIFIERS` was unset or failed to
+        // open. Decide the warning now, while `self` is not borrowed by the
+        // fallback loop; it is only logged if a fallback actually opens.
+        let warning = fallback_warning(
+            self.xmodifiers
+                .as_ref()
+                .map(|input_method| input_method.name.string.as_str()),
+            self.xim_servers.as_deref().unwrap_or(&[]),
+        );
+
         for input_method in &mut self.fallbacks {
             let im = input_method.open_im(xconn);
             if let Some(im) = im {
+                if let Some(warning) = warning {
+                    // Logging is off by default, so also print to stderr:
+                    // a user who launches Rio from a terminal should see
+                    // why IME input does nothing without opting into logs.
+                    log::warn!("{warning}");
+                    eprintln!("{warning}");
+                }
                 return Fallback(im);
             }
         }
 
         Failure
+    }
+}
+
+/// Warning to log when Rio falls back to `@im=local` (compose sequences only),
+/// or `None` when the fallback is expected and should stay quiet.
+///
+/// Warns only when the user plausibly wanted a real IME: either `XIM_SERVERS`
+/// lists a real server (e.g. `@im=ibus`, `@im=fcitx`) that `XMODIFIERS` does
+/// not point at, or `XMODIFIERS` was set but could not be opened. Compose-only
+/// users with no XIM server running get no warning.
+fn fallback_warning(xmodifiers: Option<&str>, xim_servers: &[String]) -> Option<String> {
+    let real_servers: Vec<&str> = xim_servers
+        .iter()
+        .map(String::as_str)
+        .filter(|server| match server.strip_prefix("@im=") {
+            Some(name) => !name.is_empty() && name != "local" && name != "none",
+            None => false,
+        })
+        .collect();
+    // An empty `XMODIFIERS` behaves like an unset one (see `new`).
+    let tried = xmodifiers.filter(|value| !value.is_empty());
+
+    if tried.is_none() && real_servers.is_empty() {
+        return None;
+    }
+
+    let available = if real_servers.is_empty() {
+        "XIM_SERVERS lists no input method server".to_owned()
+    } else {
+        format!("XIM_SERVERS lists {}", real_servers.join(", "))
+    };
+    let fix = match (tried, real_servers.first()) {
+        (None, Some(server)) => format!(
+            "To use it, run `export XMODIFIERS={server}` before starting Rio, \
+             then restart Rio."
+        ),
+        _ => "Check that the IME daemon is running its XIM server \
+              (for ibus: `ibus-daemon -drx`, check `xprop -root XIM_SERVERS`), \
+              then restart Rio."
+            .to_owned(),
+    };
+    let cause = match tried {
+        Some(value) => format!("XMODIFIERS={value} could not be opened"),
+        None => "XMODIFIERS is not set".to_owned(),
+    };
+    Some(format!(
+        "IME: {cause}, so Rio fell back to @im=local (compose sequences only, \
+         no ibus/fcitx input), but {available}. {fix}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fallback_warning;
+
+    fn servers(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn unset_with_ibus_server_warns_and_names_fix() {
+        let warning = fallback_warning(None, &servers(&["@im=ibus"]))
+            .expect("fallback with an ibus server should warn");
+        assert!(warning.contains("XMODIFIERS is not set"), "{warning}");
+        assert!(warning.contains("@im=local"), "{warning}");
+        assert!(warning.contains("export XMODIFIERS=@im=ibus"), "{warning}");
+        assert!(warning.contains("restart Rio"), "{warning}");
+    }
+
+    #[test]
+    fn unset_without_server_stays_quiet() {
+        // Compose-only users: no XIM server, no warning.
+        assert_eq!(fallback_warning(None, &[]), None);
+        assert_eq!(fallback_warning(None, &servers(&["@im=local"])), None);
+        assert_eq!(fallback_warning(Some(""), &[]), None);
+    }
+
+    #[test]
+    fn set_but_failed_warns_even_without_server() {
+        let warning = fallback_warning(Some("@im=ibus"), &[])
+            .expect("XMODIFIERS set but unopenable should warn");
+        assert!(
+            warning.contains("XMODIFIERS=@im=ibus could not be opened"),
+            "{warning}"
+        );
+        assert!(warning.contains("ibus-daemon -drx"), "{warning}");
+    }
+
+    #[test]
+    fn set_but_failed_lists_available_servers() {
+        let warning = fallback_warning(Some("@im=ibus"), &servers(&["@im=fcitx"]))
+            .expect("XMODIFIERS set but unopenable should warn");
+        assert!(warning.contains("XIM_SERVERS lists @im=fcitx"), "{warning}");
     }
 }
