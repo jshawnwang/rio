@@ -67,9 +67,9 @@ rio
 For fcitx, use `export XMODIFIERS=@im=fcitx` instead. The trigger key
 (e.g. Ctrl+Space) and the engine (e.g. Chewing, Pinyin) are configured in
 the IME's own setup (`ibus-setup` / fcitx config), not in Rio. When Rio
-falls back while an XIM server is available, it logs a warning naming this
-fix; logging is off by default, so run `RIO_LOG_LEVEL=WARN rio` from a
-terminal to see it.
+falls back while an XIM server is available, it prints a warning naming
+this fix to stderr, so launching Rio from a terminal shows why IME input
+does nothing.
 
 ## Supporting the Project
 
