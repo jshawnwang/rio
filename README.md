@@ -21,14 +21,14 @@
 
 Documentation: [rioterm.com](https://rioterm.com).
 
-## Download (fork build: RHEL 8 / no-GPU)
+## Download (fork builds: RHEL 8 / no-GPU, Windows)
 
 > This repository is a fork of [raphamorim/rio](https://github.com/raphamorim/rio).
-> The download below is this fork's own build, not an upstream release:
+> The downloads below are this fork's own builds, not upstream releases:
 > a plain binary tarball for RHEL 8 / AlmaLinux 8 / Rocky 8 (glibc 2.28),
 > X11-only, CPU renderer by default, so first run needs no GPU, no
-> libvulkan, and no config file. It is a rolling `dev` prerelease,
-> replaced on every build of `main` — not a formal release.
+> libvulkan, and no config file; and a portable zip for Windows x86_64
+> (MSVC, wgpu). They are rolling prereleases (RHEL8 = `dev`, Windows = `dev-windows`), replaced on every build of `main` — not formal releases.
 
 ```sh
 wget https://github.com/jshawnwang/rio/releases/download/dev/rio-rhel8-x86_64.tar.gz
@@ -44,6 +44,18 @@ rio
 `rio --version` identifies the exact dev build, e.g.
 `rioterm 0.6.0-pr17-12180730` (base version, merged PR, build time).
 Runtime libraries and details: [misc/rhel8/README.md](misc/rhel8/README.md).
+
+Windows (x86_64, MSVC, wgpu): a portable zip (same contents also as `rio-windows-x86_64.tar.gz` for tar workflows) — no installer. `rio.exe` ships with the bundled ConPTY pair beside it; keep `conpty.dll` and the `x64`/`arm64` `OpenConsole.exe` hosts next to `rio.exe`. Details: [misc/windows/conhost/README.md](misc/windows/conhost/README.md).
+
+```powershell
+Invoke-WebRequest https://github.com/jshawnwang/rio/releases/download/dev-windows/rio-windows-x86_64.zip -OutFile rio-windows-x86_64.zip
+Invoke-WebRequest https://github.com/jshawnwang/rio/releases/download/dev-windows/SHA256SUMS.txt -OutFile SHA256SUMS.txt
+Get-FileHash rio-windows-x86_64.zip  # compare with SHA256SUMS.txt
+Expand-Archive rio-windows-x86_64.zip
+.\rio-windows-x86_64\rio.exe --version
+.\rio-windows-x86_64\rio.exe
+```
+
 For other platforms, use the upstream install options linked above.
 
 ## Linux IME (X11): ibus / fcitx

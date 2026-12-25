@@ -34,7 +34,7 @@ jobs:
   test-native:
     strategy:
       matrix:
-        os: [ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

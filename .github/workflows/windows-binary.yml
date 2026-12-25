@@ -1,0 +1,243 @@
+name: Windows binary
+
+# Portable zip for Windows x86_64 (MSVC), built the way upstream
+# builds it: `cargo build --release -p rioterm --features wgpu`,
+# with the pinned ConPTY pair (conpty.dll + OpenConsole.exe) beside
+# rio.exe, fetched and signature-checked by
+# misc/windows/conhost/fetch.ps1. No MSI installer in this slice.
+#
+# Published as its own rolling `dev-windows` prerelease, separate
+# from the RHEL8 `dev` prerelease: the RHEL8 workflow replaces its
+# whole release on every main build, so sharing one tag would let
+# the two workflows delete each other's assets.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  # write is only used by the rolling `dev-windows` prerelease step
+  # on main
+  contents: write
+
+concurrency:
+  group: windows-binary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: rio x86_64 (Windows, MSVC, wgpu)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      # Same link-time trade as the RHEL8 binary: thin LTO + more
+      # codegen units + no debug info keeps the CI link tractable.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup toolchain install stable --profile minimal
+
+      # Dev builds identify themselves: rio --version reports
+      # <base>-pr<merged PR>-MMDDHHMM (Asia/Taipei) instead of the
+      # plain crate version, via RIO_VERSION (see cli.rs). Main only:
+      # PR builds and normal/upstream builds keep the plain version.
+      # Same stamp as the RHEL8 binary workflow.
+      - name: Stamp dev build version (main only)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          # Squash-merge subject, e.g. "... (refs #16) (#18)".
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $base = (Select-String -Path Cargo.toml -Pattern '^version = "([0-9.]+)"' |
+            Select-Object -First 1).Matches[0].Groups[1].Value
+          $subject = ($env:HEAD_COMMIT_MESSAGE -split "`n")[0]
+          $pr = ""
+          if ($subject -match '\(#([0-9]+)\)$') { $pr = $Matches[1] }
+          # Asia/Taipei is UTC+8 year-round.
+          $stampDate = [DateTime]::UtcNow.AddHours(8).ToString("MMddHHmm")
+          if ($pr) { $stamp = "$base-pr$pr-$stampDate" }
+          else { $stamp = "$base-dev-$stampDate" }
+          "RIO_VERSION=$stamp" >> $env:GITHUB_ENV
+          "RIO_STAMP_PR=$pr" >> $env:GITHUB_ENV
+          Write-Host "dev stamp: $stamp"
+
+      - name: Build rio (Windows MSVC, wgpu)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --locked -p rioterm --release --features wgpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke-test rio.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = "target/release/rio.exe"
+          # rio.exe is a windows-subsystem (GUI) binary: PowerShell
+          # does not wait for it or capture its stdout with `&`, so
+          # run it with Start-Process -Wait and redirect to a file.
+          $proc = Start-Process -FilePath $bin -ArgumentList "--version" `
+            -Wait -PassThru -RedirectStandardOutput version.txt `
+            -RedirectStandardError version-err.txt
+          $versionOut = ([string](Get-Content version.txt -Raw)).Trim()
+          Write-Host $versionOut
+          if (-not $versionOut) { throw "rio.exe --version printed nothing" }
+          if ($proc.ExitCode -ne 0) {
+            Get-Content version-err.txt
+            throw "rio.exe --version exited $($proc.ExitCode)"
+          }
+          if ($env:RIO_VERSION -and $versionOut -ne "rioterm $env:RIO_VERSION") {
+            throw "version stamp mismatch: got '$versionOut', want 'rioterm $env:RIO_VERSION'"
+          }
+          $proc = Start-Process -FilePath $bin -ArgumentList "--help" `
+            -Wait -PassThru -RedirectStandardOutput help.txt `
+            -RedirectStandardError help-err.txt
+          if ($proc.ExitCode -ne 0) {
+            Get-Content help-err.txt
+            throw "rio.exe --help exited $($proc.ExitCode)"
+          }
+          # No GUI launch smoke: the runner desktop session is not a
+          # real user session. Window/ConPTY/wgpu runtime behaviour
+          # stays UNVERIFIED until a real Windows device runs it.
+
+      # Pinned, hash- and signature-checked ConPTY pair; lays out
+      # amd64/ (conpty.dll + x64/ and arm64/ OpenConsole.exe hosts)
+      # beside the script. See misc/windows/conhost/README.md.
+      - name: Fetch bundled ConPTY
+        shell: pwsh
+        run: pwsh -NoProfile -File misc/windows/conhost/fetch.ps1
+
+      - name: Package portable zip + tar.gz
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "dist/rio-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path "$stage/x64", "$stage/arm64" | Out-Null
+          Copy-Item target/release/rio.exe "$stage/rio.exe"
+          Copy-Item misc/windows/conhost/amd64/conpty.dll "$stage/conpty.dll"
+          Copy-Item misc/windows/conhost/amd64/x64/OpenConsole.exe "$stage/x64/OpenConsole.exe"
+          Copy-Item misc/windows/conhost/amd64/arm64/OpenConsole.exe "$stage/arm64/OpenConsole.exe"
+          Copy-Item LICENSE "$stage/LICENSE"
+          Copy-Item misc/windows/conhost/LICENSE "$stage/LICENSE-ConPTY.txt"
+          Get-ChildItem -Recurse $stage | ForEach-Object { Write-Host $_.FullName }
+          Compress-Archive -Path $stage -DestinationPath dist/rio-windows-x86_64.zip
+          # tar.gz of the same stage dir, for tar-first workflows
+          # (Windows 10+ ships tar.exe; same shape as the RHEL8
+          # tarball). bsdtar is at System32\tar.exe on the runner.
+          tar -czf dist/rio-windows-x86_64.tar.gz -C dist rio-windows-x86_64
+          if ($LASTEXITCODE -ne 0) { throw "tar exited $LASTEXITCODE" }
+          $sums = foreach ($name in "rio-windows-x86_64.zip", "rio-windows-x86_64.tar.gz") {
+            $hash = (Get-FileHash -Algorithm SHA256 "dist/$name").Hash.ToLowerInvariant()
+            "$hash  $name" | Set-Content -NoNewline "dist/$name.sha256"
+            "$hash  $name"
+          }
+          $sums | Set-Content dist/SHA256SUMS.txt
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rio-windows-x86_64
+          path: |
+            dist/rio-windows-x86_64.zip
+            dist/rio-windows-x86_64.zip.sha256
+            dist/rio-windows-x86_64.tar.gz
+            dist/rio-windows-x86_64.tar.gz.sha256
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      # Rolling public prerelease so the binary can be fetched
+      # without a signed-in session (Actions artifacts need one and
+      # expire). Main only, never on PRs, never a formal release:
+      # the `dev-windows` tag/release is replaced on every main
+      # build. Separate tag from the RHEL8 `dev` prerelease so the
+      # two workflows cannot delete each other's assets.
+      - name: Publish rolling dev-windows prerelease (main only)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          @'
+          import datetime, json, os, urllib.request, urllib.error
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["GITHUB_SHA"]
+          token = os.environ["GH_TOKEN"]
+          api = f"https://api.github.com/repos/{repo}"
+
+          def call(method, url, data=None, ctype="application/json"):
+              req = urllib.request.Request(url, method=method, data=data)
+              req.add_header("Authorization", f"Bearer {token}")
+              req.add_header("Accept", "application/vnd.github+json")
+              req.add_header("Content-Type", ctype)
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      body = r.read()
+                      return r.status, json.loads(body) if body else {}
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      return 404, {}
+                  raise SystemExit(f"{method} {url} -> {e.code}: {e.read().decode()[:500]}")
+
+          # Replace the previous rolling release + tag.
+          status, rel = call("GET", f"{api}/releases/tags/dev-windows")
+          if status == 200:
+              call("DELETE", f"{api}/releases/{rel['id']}")
+              call("DELETE", f"{api}/git/refs/tags/dev-windows")
+
+          stamp = os.environ.get("RIO_VERSION", "")
+          pr = os.environ.get("RIO_STAMP_PR", "")
+          taipei = datetime.timezone(datetime.timedelta(hours=8))
+          built = datetime.datetime.now(taipei).strftime("%Y-%m-%d %H:%M %Z")
+          changed = (
+              f"Changed in https://github.com/{repo}/pull/{pr}.\n"
+              if pr else ""
+          )
+          body = (
+              "Rolling dev build of the Windows x86_64 Rio binary. "
+              "Not a formal release.\n\n"
+              f"- Version: `rioterm {stamp}`\n"
+              f"- Commit: {sha}\n"
+              f"- Built: {built}\n"
+              f"{changed}\n"
+              "```powershell\n"
+              f"Invoke-WebRequest https://github.com/{repo}/releases/download/dev-windows/rio-windows-x86_64.zip -OutFile rio-windows-x86_64.zip\n"
+              f"Invoke-WebRequest https://github.com/{repo}/releases/download/dev-windows/SHA256SUMS.txt -OutFile SHA256SUMS.txt\n"
+              "Get-FileHash rio-windows-x86_64.zip  # compare with SHA256SUMS.txt\n"
+              "Expand-Archive rio-windows-x86_64.zip\n"
+              ".\\rio-windows-x86_64\\rio.exe --version\n"
+              ".\\rio-windows-x86_64\\rio.exe\n```\n\n"
+              "Same contents as rio-windows-x86_64.tar.gz if you "
+              "prefer tar (`tar -xzf rio-windows-x86_64.tar.gz`).\n\n"
+              "Portable zip: keep conpty.dll and the x64/arm64 "
+              "OpenConsole.exe hosts beside rio.exe (bundled ConPTY, "
+              "see misc/windows/conhost/README.md). No installer."
+          )
+          status, rel = call("POST", f"{api}/releases", json.dumps({
+              "tag_name": "dev-windows",
+              "target_commitish": sha,
+              "name": "dev-windows (Windows binary, rolling)",
+              "body": body,
+              "prerelease": True,
+          }).encode())
+          print("release:", rel["html_url"])
+          upload = rel["upload_url"].split("{")[0]
+          for name in ("rio-windows-x86_64.zip", "rio-windows-x86_64.zip.sha256", "rio-windows-x86_64.tar.gz", "rio-windows-x86_64.tar.gz.sha256", "SHA256SUMS.txt"):
+              with open(f"dist/{name}", "rb") as f:
+                  data = f.read()
+              status, asset = call("POST", f"{upload}?name={name}", data,
+                                   "application/octet-stream")
+              print("asset:", asset["browser_download_url"], asset["size"])
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
