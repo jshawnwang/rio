@@ -82,13 +82,29 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $bin = "target/release/rio.exe"
-          $versionOut = (& $bin --version).Trim()
+          # rio.exe is a windows-subsystem (GUI) binary: PowerShell
+          # does not wait for it or capture its stdout with `&`, so
+          # run it with Start-Process -Wait and redirect to a file.
+          $proc = Start-Process -FilePath $bin -ArgumentList "--version" `
+            -Wait -PassThru -RedirectStandardOutput version.txt `
+            -RedirectStandardError version-err.txt
+          $versionOut = ([string](Get-Content version.txt -Raw)).Trim()
           Write-Host $versionOut
+          if (-not $versionOut) { throw "rio.exe --version printed nothing" }
+          if ($proc.ExitCode -ne 0) {
+            Get-Content version-err.txt
+            throw "rio.exe --version exited $($proc.ExitCode)"
+          }
           if ($env:RIO_VERSION -and $versionOut -ne "rioterm $env:RIO_VERSION") {
             throw "version stamp mismatch: got '$versionOut', want 'rioterm $env:RIO_VERSION'"
           }
-          & $bin --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "rio.exe --help exited $LASTEXITCODE" }
+          $proc = Start-Process -FilePath $bin -ArgumentList "--help" `
+            -Wait -PassThru -RedirectStandardOutput help.txt `
+            -RedirectStandardError help-err.txt
+          if ($proc.ExitCode -ne 0) {
+            Get-Content help-err.txt
+            throw "rio.exe --help exited $($proc.ExitCode)"
+          }
           # No GUI launch smoke: the runner desktop session is not a
           # real user session. Window/ConPTY/wgpu runtime behaviour
           # stays UNVERIFIED until a real Windows device runs it.
