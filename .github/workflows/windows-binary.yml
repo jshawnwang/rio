@@ -116,7 +116,7 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File misc/windows/conhost/fetch.ps1
 
-      - name: Package portable zip
+      - name: Package portable zip + tar.gz
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -130,9 +130,17 @@ jobs:
           Copy-Item misc/windows/conhost/LICENSE "$stage/LICENSE-ConPTY.txt"
           Get-ChildItem -Recurse $stage | ForEach-Object { Write-Host $_.FullName }
           Compress-Archive -Path $stage -DestinationPath dist/rio-windows-x86_64.zip
-          $hash = (Get-FileHash -Algorithm SHA256 dist/rio-windows-x86_64.zip).Hash.ToLowerInvariant()
-          "$hash  rio-windows-x86_64.zip" | Set-Content -NoNewline dist/rio-windows-x86_64.zip.sha256
-          Copy-Item dist/rio-windows-x86_64.zip.sha256 dist/SHA256SUMS.txt
+          # tar.gz of the same stage dir, for tar-first workflows
+          # (Windows 10+ ships tar.exe; same shape as the RHEL8
+          # tarball). bsdtar is at System32\tar.exe on the runner.
+          tar -czf dist/rio-windows-x86_64.tar.gz -C dist rio-windows-x86_64
+          if ($LASTEXITCODE -ne 0) { throw "tar exited $LASTEXITCODE" }
+          $sums = foreach ($name in "rio-windows-x86_64.zip", "rio-windows-x86_64.tar.gz") {
+            $hash = (Get-FileHash -Algorithm SHA256 "dist/$name").Hash.ToLowerInvariant()
+            "$hash  $name" | Set-Content -NoNewline "dist/$name.sha256"
+            "$hash  $name"
+          }
+          $sums | Set-Content dist/SHA256SUMS.txt
           Get-ChildItem dist | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
@@ -141,6 +149,8 @@ jobs:
           path: |
             dist/rio-windows-x86_64.zip
             dist/rio-windows-x86_64.zip.sha256
+            dist/rio-windows-x86_64.tar.gz
+            dist/rio-windows-x86_64.tar.gz.sha256
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
@@ -208,6 +218,8 @@ jobs:
               "Expand-Archive rio-windows-x86_64.zip\n"
               ".\\rio-windows-x86_64\\rio.exe --version\n"
               ".\\rio-windows-x86_64\\rio.exe\n```\n\n"
+              "Same contents as rio-windows-x86_64.tar.gz if you "
+              "prefer tar (`tar -xzf rio-windows-x86_64.tar.gz`).\n\n"
               "Portable zip: keep conpty.dll and the x64/arm64 "
               "OpenConsole.exe hosts beside rio.exe (bundled ConPTY, "
               "see misc/windows/conhost/README.md). No installer."
@@ -221,7 +233,7 @@ jobs:
           }).encode())
           print("release:", rel["html_url"])
           upload = rel["upload_url"].split("{")[0]
-          for name in ("rio-windows-x86_64.zip", "rio-windows-x86_64.zip.sha256", "SHA256SUMS.txt"):
+          for name in ("rio-windows-x86_64.zip", "rio-windows-x86_64.zip.sha256", "rio-windows-x86_64.tar.gz", "rio-windows-x86_64.tar.gz.sha256", "SHA256SUMS.txt"):
               with open(f"dist/{name}", "rb") as f:
                   data = f.read()
               status, asset = call("POST", f"{upload}?name={name}", data,
