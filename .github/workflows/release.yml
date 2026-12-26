@@ -1,0 +1,176 @@
+name: Release
+
+# Formal fork release: one Latest release with every platform
+# asset, like herdr-rtui's releases. Tag scheme v<upstream>-fork.N
+# (e.g. v0.6.0-fork.1) so fork releases never claim an upstream
+# version number. The rolling dev / dev-windows prereleases keep
+# publishing from main as before; this workflow only runs on a
+# fork tag (or manual dispatch for a dry run).
+#
+# Builds reuse the RHEL8 and Windows binary workflows as reusable
+# workflows with the release version as the rio --version stamp;
+# their rolling-prerelease publish steps stay off because a tag
+# is not main. The publish job below assembles one release with
+# a combined SHA256SUMS.txt.
+
+on:
+  push:
+    tags: ["v*-fork.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without v, e.g. 0.6.0-fork.1"
+        type: string
+        required: true
+        default: "0.6.0-fork.1"
+      publish:
+        description: "Publish the release (off = dry run: build + assemble only)"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rhel8:
+    uses: ./.github/workflows/rhel8-binary.yml
+    with:
+      version: ${{ inputs.version || '' }}
+
+  windows:
+    uses: ./.github/workflows/windows-binary.yml
+    with:
+      version: ${{ inputs.version || '' }}
+
+  publish:
+    name: Publish formal release
+    needs: [rhel8, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Assemble release assets
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euxo pipefail
+          # Tag push: version from the tag (v0.6.0-fork.1 ->
+          # 0.6.0-fork.1). Dispatch: from the input.
+          version="${VERSION_INPUT:-${GITHUB_REF_NAME#v}}"
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          mkdir -p dist
+          cp artifacts/rio-rhel8-x86_64.tar.gz dist/
+          cp artifacts/rio-windows-x86_64.zip dist/
+          cp artifacts/rio-windows-x86_64.tar.gz dist/
+          (cd dist && sha256sum rio-rhel8-x86_64.tar.gz \
+            rio-windows-x86_64.zip rio-windows-x86_64.tar.gz \
+            > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish release (tag push, or dispatch with publish on)
+        if: github.event_name == 'push' || inputs.publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYEOF'
+          import datetime, json, os, urllib.request, urllib.error
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["GITHUB_SHA"]
+          version = os.environ["RELEASE_VERSION"]
+          tag = f"v{version}"
+          token = os.environ["GH_TOKEN"]
+          api = f"https://api.github.com/repos/{repo}"
+
+          def call(method, url, data=None, ctype="application/json"):
+              req = urllib.request.Request(url, method=method, data=data)
+              req.add_header("Authorization", f"Bearer {token}")
+              req.add_header("Accept", "application/vnd.github+json")
+              req.add_header("Content-Type", ctype)
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      body = r.read()
+                      return r.status, json.loads(body) if body else {}
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      return 404, {}
+                  raise SystemExit(f"{method} {url} -> {e.code}: {e.read().decode()[:500]}")
+
+          # Formal release: never delete or replace an existing
+          # one. A re-run after a partial publish reuses it and
+          # replaces same-name assets only.
+          status, rel = call("GET", f"{api}/releases/tags/{tag}")
+          taipei = datetime.timezone(datetime.timedelta(hours=8))
+          built = datetime.datetime.now(taipei).strftime("%Y-%m-%d %H:%M %Z")
+          dl = f"https://github.com/{repo}/releases/download/{tag}"
+          body = (
+              f"Fork release of Rio Terminal {version} "
+              f"(upstream base {version.split('-fork.')[0]}). "
+              "This repository is a fork of raphamorim/rio; these "
+              "are the fork's own builds, not upstream releases.\n\n"
+              f"- Version: `rioterm {version}`\n"
+              f"- Commit: {sha}\n"
+              f"- Built: {built}\n\n"
+              "## Download\n\n"
+              "| Platform | Archive |\n"
+              "| --- | --- |\n"
+              f"| RHEL 8 / AlmaLinux 8 / Rocky 8 x86_64 (X11, CPU renderer, no GPU/libvulkan needed) | [rio-rhel8-x86_64.tar.gz]({dl}/rio-rhel8-x86_64.tar.gz) |\n"
+              f"| Windows x86_64 (MSVC, wgpu, bundled ConPTY, portable) | [rio-windows-x86_64.zip]({dl}/rio-windows-x86_64.zip) · [rio-windows-x86_64.tar.gz]({dl}/rio-windows-x86_64.tar.gz) |\n"
+              f"| Checksums | [SHA256SUMS.txt]({dl}/SHA256SUMS.txt) |\n\n"
+              "```sh\n"
+              f"wget {dl}/rio-rhel8-x86_64.tar.gz\n"
+              f"wget {dl}/SHA256SUMS.txt\n"
+              "sha256sum -c SHA256SUMS.txt --ignore-missing\n"
+              "tar -xzf rio-rhel8-x86_64.tar.gz\n"
+              "install -m 0755 rio-rhel8-x86_64/rio ~/.local/bin/rio\n"
+              "rio --version\n```\n\n"
+              "```powershell\n"
+              f"Invoke-WebRequest {dl}/rio-windows-x86_64.zip -OutFile rio-windows-x86_64.zip\n"
+              "Expand-Archive rio-windows-x86_64.zip\n"
+              ".\\rio-windows-x86_64\\rio.exe --version\n```\n\n"
+              "Windows: keep conpty.dll and the x64/arm64 "
+              "OpenConsole.exe hosts beside rio.exe (bundled "
+              "ConPTY, see misc/windows/conhost/README.md). "
+              "No installer, unsigned binary.\n\n"
+              "Rolling dev builds between formal releases: "
+              f"https://github.com/{repo}/releases/tag/dev (RHEL8) "
+              f"and https://github.com/{repo}/releases/tag/dev-windows "
+              "(Windows).\n\n"
+              "UNVERIFIED: GUI/ConPTY/wgpu/IME runtime on a real "
+              "Windows device; code signing."
+          )
+          if status != 200:
+              status, rel = call("POST", f"{api}/releases", json.dumps({
+                  "tag_name": tag,
+                  "target_commitish": sha,
+                  "name": f"Rio Terminal {tag} (fork)",
+                  "body": body,
+                  "prerelease": False,
+                  "make_latest": "true",
+              }).encode())
+          print("release:", rel["html_url"])
+          existing = {a["name"]: a["id"] for a in rel.get("assets", [])}
+          upload = rel["upload_url"].split("{")[0]
+          for name in ("rio-rhel8-x86_64.tar.gz", "rio-windows-x86_64.zip",
+                       "rio-windows-x86_64.tar.gz", "SHA256SUMS.txt"):
+              if name in existing:
+                  call("DELETE", f"{api}/releases/assets/{existing[name]}")
+              with open(f"dist/{name}", "rb") as f:
+                  data = f.read()
+              status, asset = call("POST", f"{upload}?name={name}", data,
+                                   "application/octet-stream")
+              print("asset:", asset["browser_download_url"], asset["size"])
+          PYEOF
