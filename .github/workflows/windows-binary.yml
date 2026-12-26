@@ -180,7 +180,7 @@ jobs:
       # build. Separate tag from the RHEL8 `dev` prerelease so the
       # two workflows cannot delete each other's assets.
       - name: Publish rolling dev-windows prerelease (main only)
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: inputs.version == '' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
