@@ -256,7 +256,7 @@ jobs:
       # expire). Main only, never on PRs, never a formal release:
       # the `dev` tag/release is replaced on every main build.
       - name: Publish rolling dev prerelease (main only)
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: inputs.version == '' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
