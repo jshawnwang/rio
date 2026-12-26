@@ -12,6 +12,15 @@ name: RHEL8 binary
 
 on:
   workflow_dispatch:
+  # Called by release.yml for formal fork releases; `version`
+  # (e.g. 0.6.0-fork.1) becomes the rio --version stamp and the
+  # rolling-prerelease publish steps stay off (not main).
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+        default: ""
   push:
     branches: [main]
   pull_request:
@@ -83,14 +92,15 @@ jobs:
       # <base>-pr<merged PR>-MMDDHHMM (Asia/Taipei) instead of the
       # plain crate version, via RIO_VERSION (see cli.rs). Main only:
       # PR builds and normal/upstream builds keep the plain version.
-      - name: Stamp dev build version (main only)
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Stamp build version (main dev / formal release)
+        if: inputs.version != '' || startsWith(github.ref, 'refs/tags/v') || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
         shell: bash
         env:
           # Squash-merge subject, e.g. "... (refs #16) (#18)".
           # From the event, not git: git in this container refuses
           # the checkout (dubious ownership, exit 128).
           HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           set -euxo pipefail
           base="$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' Cargo.toml | head -1)"
@@ -98,7 +108,17 @@ jobs:
           pr="$(printf '%s' "$subject" | sed -n 's/.*(#\([0-9]*\))$/\1/p')"
           # Asia/Taipei is UTC+8 year-round; avoid depending on tzdata.
           stamp_date="$(date -u -d '+8 hours' +%m%d%H%M)"
-          if [ -n "$pr" ]; then
+          if [ -z "${VERSION_INPUT:-}" ]; then
+            case "${GITHUB_REF_NAME:-}" in
+              v*-fork.*) VERSION_INPUT="${GITHUB_REF_NAME#v}" ;;
+            esac
+          fi
+          if [ -n "${VERSION_INPUT:-}" ]; then
+            # Formal fork release: stamp is the release version,
+            # e.g. 0.6.0-fork.1 (tag v0.6.0-fork.1).
+            stamp="$VERSION_INPUT"
+            pr=""
+          elif [ -n "$pr" ]; then
             stamp="$base-pr$pr-$stamp_date"
           else
             stamp="$base-dev-$stamp_date"

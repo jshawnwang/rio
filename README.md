@@ -23,6 +23,10 @@ Documentation: [rioterm.com](https://rioterm.com).
 
 ## Download (fork builds: RHEL 8 / no-GPU, Windows)
 
+**Formal fork releases:** [latest release](https://github.com/jshawnwang/rio/releases/latest)
+(one release with RHEL8 + Windows archives and checksums).
+Rolling dev builds between formal releases are below.
+
 > This repository is a fork of [raphamorim/rio](https://github.com/raphamorim/rio).
 > The downloads below are this fork's own builds, not upstream releases:
 > a plain binary tarball for RHEL 8 / AlmaLinux 8 / Rocky 8 (glibc 2.28),
