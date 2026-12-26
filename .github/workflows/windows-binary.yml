@@ -13,6 +13,15 @@ name: Windows binary
 
 on:
   workflow_dispatch:
+  # Called by release.yml for formal fork releases; `version`
+  # (e.g. 0.6.0-fork.1) becomes the rio --version stamp and the
+  # rolling-prerelease publish steps stay off (not main).
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+        default: ""
   push:
     branches: [main]
   pull_request:
@@ -49,12 +58,13 @@ jobs:
       # plain crate version, via RIO_VERSION (see cli.rs). Main only:
       # PR builds and normal/upstream builds keep the plain version.
       # Same stamp as the RHEL8 binary workflow.
-      - name: Stamp dev build version (main only)
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Stamp build version (main dev / formal release)
+        if: inputs.version != '' || startsWith(github.ref, 'refs/tags/v') || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
         shell: pwsh
         env:
           # Squash-merge subject, e.g. "... (refs #16) (#18)".
           HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
           $base = (Select-String -Path Cargo.toml -Pattern '^version = "([0-9.]+)"' |
@@ -64,7 +74,15 @@ jobs:
           if ($subject -match '\(#([0-9]+)\)$') { $pr = $Matches[1] }
           # Asia/Taipei is UTC+8 year-round.
           $stampDate = [DateTime]::UtcNow.AddHours(8).ToString("MMddHHmm")
-          if ($pr) { $stamp = "$base-pr$pr-$stampDate" }
+          if (-not $env:VERSION_INPUT -and $env:GITHUB_REF_NAME -like "v*-fork.*") {
+            $env:VERSION_INPUT = $env:GITHUB_REF_NAME.Substring(1)
+          }
+          if ($env:VERSION_INPUT) {
+            # Formal fork release: stamp is the release version,
+            # e.g. 0.6.0-fork.1 (tag v0.6.0-fork.1).
+            $stamp = $env:VERSION_INPUT
+            $pr = ""
+          } elseif ($pr) { $stamp = "$base-pr$pr-$stampDate" }
           else { $stamp = "$base-dev-$stampDate" }
           "RIO_VERSION=$stamp" >> $env:GITHUB_ENV
           "RIO_STAMP_PR=$pr" >> $env:GITHUB_ENV
